@@ -662,3 +662,46 @@ coder:
   # GITHUB_TOKEN reuses the same Secret the meitheal-agent itself uses.
   gitCredentialsSecret: meitheal-git-credentials
   gitCredentialsSecretKey: token
+
+# board deploys the Meitheal Command Center (cmd/meitheal-board): an
+# informer-backed Kanban board + Attention Needed inbox + Fleet Strip.
+# Disabled by default; enable when running the web Command Center in-cluster.
+board:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: ghcr.io/defilantech/meitheal-board
+    tag: ""
+    pullPolicy: IfNotPresent
+  serviceAccount:
+    create: true
+    name: ""
+  service:
+    type: ClusterIP
+    port: 8090
+  # auth controls how clients authenticate against meitheal-board.
+  # "token" reads MEITHEAL_BOARD_TOKEN from existingSecret (key "token").
+  # "proxy" trusts an upstream reverse proxy header (proxyHeader).
+  auth:
+    mode: token
+    existingSecret: meitheal-board-token
+    secretKey: token
+    proxyHeader: X-Forwarded-User
+    allowedOrigins: []
+  readonly: false
+  # llmkubeDiscovery grants read-only ClusterRole access to
+  # inference.llmkube.dev resources for the Fleet Strip.
+  llmkubeDiscovery:
+    enabled: true
+  # networkPolicy scopes ingress to the board Service (ClusterIP is not a
+  # network boundary). Default restricts ingress to ingressFrom selectors.
+  networkPolicy:
+    enabled: true
+    ingressFrom: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi

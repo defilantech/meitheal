@@ -1,0 +1,82 @@
+{{- if .Values.board.enabled }}
+{{- if .Values.board.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "meitheal.board.serviceAccountName" . }}
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+---
+{{- end }}
+# Least-privilege namespace-scoped Role for meitheal-board.
+# Deliberately grants ZERO access to Secrets (GitHub auth stays confined to
+# meitheal-operator; board auth token is injected via secretKeyRef env var).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["meitheal.dev"]
+    resources:
+      - workloads
+      - decisions
+    verbs: ["get", "list", "watch", "create", "patch"]
+  - apiGroups: ["meitheal.dev"]
+    resources:
+      - repositoryboards
+      - agentictasks
+      - agents
+      - fleetnodes
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "meitheal.fullname" . }}-board
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "meitheal.board.serviceAccountName" . }}
+    namespace: {{ include "meitheal.namespace" . }}
+{{- if .Values.board.llmkubeDiscovery.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board-llmkube-reader
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["inference.llmkube.dev"]
+    resources:
+      - inferenceservices
+      - modelrouters
+      - metalnodes
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board-llmkube-reader
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "meitheal.fullname" . }}-board-llmkube-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "meitheal.board.serviceAccountName" . }}
+    namespace: {{ include "meitheal.namespace" . }}
+{{- end }}
+{{- end }}
