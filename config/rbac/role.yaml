@@ -6,6 +6,12 @@ metadata:
 rules:
 - apiGroups:
   - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - ""
   - events.k8s.io
   resources:
   - events
@@ -19,6 +25,7 @@ rules:
   - agents
   - decisions
   - fleetnodes
+  - repositoryboards
   - workloads
   verbs:
   - create
@@ -36,6 +43,7 @@ rules:
   - agents/finalizers
   - decisions/finalizers
   - fleetnodes/finalizers
+  - repositoryboards/finalizers
   - workloads/finalizers
   verbs:
   - update
@@ -47,6 +55,7 @@ rules:
   - agents/status
   - decisions/status
   - fleetnodes/status
+  - repositoryboards/status
   - workloads/status
   verbs:
   - get

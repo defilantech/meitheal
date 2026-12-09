@@ -6,6 +6,7 @@ templates:
   - templates/crds/decisions.yaml
   - templates/crds/fleetnodes.yaml
   - templates/crds/modelprofiles.yaml
+  - templates/crds/repositoryboards.yaml
   - templates/crds/workloads.yaml
 
 tests:

@@ -389,6 +389,11 @@ type WorkloadSpec struct {
 	// SlicePlanSpec, skipping the plan-approval pause when set.
 	// +optional
 	ApprovedPlan *SlicePlanSpec `json:"approvedPlan,omitempty"`
+
+	// BoardRef optionally links this Workload back to the RepositoryBoard CR
+	// that created or owns it.
+	// +optional
+	BoardRef *corev1.LocalObjectReference `json:"boardRef,omitempty"`
 }
 
 // PipelineStep is one step in an explicit Workload pipeline. Each step
