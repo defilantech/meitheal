@@ -24,10 +24,14 @@ import (
 
 // AgenticTaskKind is the unit of work the task performs. Each kind has a
 // payload shape, scheduler routing, and lifecycle.
-// +kubebuilder:validation:Enum=issue-fix;verify;review;freeform;integrate;reconcile
+// +kubebuilder:validation:Enum=plan;issue-fix;verify;review;freeform;integrate;reconcile
 type AgenticTaskKind string
 
 const (
+	// AgenticTaskKindPlan runs a read-only planner Agent against the checked-out
+	// repository and issue/intent, emitting a validated SlicePlanSpec (or an
+	// UNSLICEABLE refusal) without committing or pushing changes.
+	AgenticTaskKindPlan AgenticTaskKind = "plan"
 	// AgenticTaskKindIssueFix runs an agent against a GitHub issue: read the
 	// issue, edit the repo, run the verification, commit (DCO), push a branch.
 	AgenticTaskKindIssueFix AgenticTaskKind = "issue-fix"
@@ -413,6 +417,12 @@ type AgenticTaskPayload struct {
 	// verifies against the integrated union. Reconcile only. Part of #1033.
 	// +optional
 	SharedIdentifiers []SharedIdentifier `json:"sharedIdentifiers,omitempty"`
+
+	// OwnedFiles lists the repo-relative files assigned to an issue-fix task
+	// expanded from a SlicePlanSpec, used for overlap serialization and scope
+	// checks.
+	// +optional
+	OwnedFiles []string `json:"ownedFiles,omitempty"`
 }
 
 // SliceRef describes one disjoint slice of a sliced Workload. The integrate
