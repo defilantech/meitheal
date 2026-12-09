@@ -961,10 +961,10 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	// overrides + forcing-phase read restriction). No-op when modelProfile is nil.
 	applyModelProfile(&cfg, agent, modelProfile)
 
-	// 8. Run the loop. Always persist the transcript afterwards,
-	// even on error, so the executor's terminal status carries a
-	// pointer to the partial transcript.
-	loopRes, loopErr := loop.Run(ctx, cfg)
+	// 8. Run the loop (either built-in native Go loop or direct opencode serve).
+	// Always persist the transcript afterwards, even on error, so the executor's
+	// terminal status carries a pointer to the partial transcript.
+	loopRes, loopErr := e.executeAgentLoop(ctx, task, agent, endpoint, workspace, userPrompt, loop, cfg, log)
 	transcriptRef, twErr := WriteTranscript(ctx, e.Client, task, loopRes)
 	if twErr != nil {
 		log.Error(twErr, "transcript write failed; continuing")

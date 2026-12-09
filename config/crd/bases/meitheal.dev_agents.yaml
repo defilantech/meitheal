@@ -435,6 +435,49 @@ spec:
                 maximum: 50
                 minimum: 0
                 type: integer
+              openCode:
+                description: |-
+                  OpenCode configures the direct `opencode serve` driver when Runtime is
+                  "opencode-serve". Ignored when Runtime is "native" or unset.
+                properties:
+                  agentProfile:
+                    description: |-
+                      AgentProfile selects the OpenCode agent mode sent to
+                      POST /api/session/{id}/agent (e.g. "plan", "build", or a read-only
+                      "review" profile).
+                    minLength: 1
+                    type: string
+                  binaryPath:
+                    description: |-
+                      BinaryPath overrides the `opencode` executable path in InProcess mode.
+                      Defaults to looking up "opencode" on PATH.
+                    type: string
+                  expectedVersion:
+                    description: |-
+                      ExpectedVersion pins the opencode CLI version substring expected from
+                      `opencode --version` (fails preflight on mismatch because the 2.x HTTP
+                      API is still evolving). Empty disables the version check.
+                    type: string
+                  modelAlias:
+                    description: |-
+                      ModelAlias overrides the model ID sent to POST /api/session/{id}/model.
+                      Defaults to the Agent's resolved provider/InferenceService model name.
+                    type: string
+                  permissionPolicy:
+                    default: deny-unlisted
+                    description: |-
+                      PermissionPolicy governs how permission requests from `opencode serve`
+                      are answered. "deny-unlisted" (default) approves only workspace-confined
+                      tools permitted by Agent.spec.tools and rejects everything else; "ask"
+                      parks a Decision CR for every permission prompt. Blanket wildcard allow
+                      is never permitted.
+                    enum:
+                    - deny-unlisted
+                    - ask
+                    type: string
+                required:
+                - agentProfile
+                type: object
               openPullRequestsAsDraft:
                 description: |-
                   OpenPullRequestsAsDraft controls whether a pull request this agent
@@ -622,6 +665,16 @@ spec:
                 - verifier
                 - reviewer
                 - planner
+                type: string
+              runtime:
+                default: native
+                description: |-
+                  Runtime selects which agent loop runs LLM-driven tasks. Defaults to
+                  "native" (Meitheal's Go loop). Set "opencode-serve" to drive a per-task
+                  `opencode serve` process directly over HTTP/SSE.
+                enum:
+                - native
+                - opencode-serve
                 type: string
               signOffCommits:
                 description: |-

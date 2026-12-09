@@ -3066,6 +3066,46 @@ spec:
                   downstream tooling can identify the live Job while it runs (not
                   just after completion) (#1535).
                 type: string
+              liveProgress:
+                description: |-
+                  LiveProgress carries throttled in-flight turn/token heartbeats and any
+                  active Decision reference while the task is Running.
+                properties:
+                  currentTurn:
+                    description: CurrentTurn is the active turn index (1-based).
+                    format: int32
+                    type: integer
+                  lastEventAt:
+                    description: LastEventAt is updated on throttled SSE/turn progress
+                      heartbeats.
+                    format: date-time
+                    type: string
+                  lastTool:
+                    description: LastTool names the most recent tool invoked during
+                      the run.
+                    type: string
+                  outputTokens:
+                    description: OutputTokens is the cumulative output token count
+                      observed on the active run.
+                    format: int64
+                    type: integer
+                  waitingDecisionRef:
+                    description: |-
+                      WaitingDecisionRef names the Pending Decision CR when the task is paused
+                      awaiting a human answer (for example, an opencode-form question).
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
               phase:
                 description: Phase is the current lifecycle phase.
                 enum:

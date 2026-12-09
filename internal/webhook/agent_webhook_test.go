@@ -342,3 +342,39 @@ func TestValidateAgentPromptShape_MessageNamesTheRightField(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentValidator_OpenCodeRuntime(t *testing.T) {
+	v := &AgentValidator{}
+	ctx := context.Background()
+
+	t.Run("valid opencode-serve LLM agent accepted", func(t *testing.T) {
+		a := validLLMAgent()
+		a.Spec.Runtime = meithealv1alpha1.ExecutorRuntimeOpenCodeServe
+		a.Spec.OpenCode = &meithealv1alpha1.OpenCodeSpec{AgentProfile: "build"}
+		if _, err := v.ValidateCreate(ctx, a); err != nil {
+			t.Fatalf("expected valid opencode-serve agent, got %v", err)
+		}
+	})
+
+	t.Run("opencode-serve without openCode spec rejected", func(t *testing.T) {
+		a := validLLMAgent()
+		a.Spec.Runtime = meithealv1alpha1.ExecutorRuntimeOpenCodeServe
+		_, err := v.ValidateCreate(ctx, a)
+		if err == nil || !strings.Contains(err.Error(), "openCode") {
+			t.Fatalf("expected missing openCode error, got %v", err)
+		}
+	})
+
+	t.Run("opencode-serve on deterministic agent rejected", func(t *testing.T) {
+		a := validLLMAgent()
+		a.Spec.InferenceServiceRef = corev1.LocalObjectReference{}
+		a.Spec.SystemPrompt = ""
+		a.Spec.Tools = []string{"run_gate_job"}
+		a.Spec.Runtime = meithealv1alpha1.ExecutorRuntimeOpenCodeServe
+		a.Spec.OpenCode = &meithealv1alpha1.OpenCodeSpec{AgentProfile: "build"}
+		_, err := v.ValidateCreate(ctx, a)
+		if err == nil || !strings.Contains(err.Error(), "LLM-backed") {
+			t.Fatalf("expected LLM-backed error, got %v", err)
+		}
+	})
+}

@@ -628,6 +628,33 @@ func (t *AgenticTask) SucceededOnTarget() bool {
 	return false
 }
 
+// TaskLiveProgress surfaces real-time execution heartbeats (turn counter,
+// cumulative output tokens, last tool, and any parked Decision) while an
+// AgenticTask is Running so operators and meitheal-board can distinguish live
+// generation from a wedged loop (#1740).
+type TaskLiveProgress struct {
+	// CurrentTurn is the active turn index (1-based).
+	// +optional
+	CurrentTurn int32 `json:"currentTurn,omitempty"`
+
+	// OutputTokens is the cumulative output token count observed on the active run.
+	// +optional
+	OutputTokens int64 `json:"outputTokens,omitempty"`
+
+	// LastTool names the most recent tool invoked during the run.
+	// +optional
+	LastTool string `json:"lastTool,omitempty"`
+
+	// LastEventAt is updated on throttled SSE/turn progress heartbeats.
+	// +optional
+	LastEventAt *metav1.Time `json:"lastEventAt,omitempty"`
+
+	// WaitingDecisionRef names the Pending Decision CR when the task is paused
+	// awaiting a human answer (for example, an opencode-form question).
+	// +optional
+	WaitingDecisionRef *corev1.LocalObjectReference `json:"waitingDecisionRef,omitempty"`
+}
+
 // AgenticTaskStatus defines the observed state of an AgenticTask.
 type AgenticTaskStatus struct {
 	// Attempt counts execution claims for this task UID. It survives claim
@@ -696,6 +723,11 @@ type AgenticTaskStatus struct {
 	// (typically a ConfigMap in the operator's namespace).
 	// +optional
 	TranscriptRef string `json:"transcriptRef,omitempty"`
+
+	// LiveProgress carries throttled in-flight turn/token heartbeats and any
+	// active Decision reference while the task is Running.
+	// +optional
+	LiveProgress *TaskLiveProgress `json:"liveProgress,omitempty"`
 
 	// Conditions represent the current state of the task. Standard types:
 	// Scheduled, Running, Completed, Failed.
