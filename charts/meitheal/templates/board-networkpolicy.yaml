@@ -1,4 +1,4 @@
-{{- if and .Values.board.enabled .Values.board.networkPolicy.enabled }}
+{{- if and .Values.board .Values.board.enabled .Values.board.networkPolicy .Values.board.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
