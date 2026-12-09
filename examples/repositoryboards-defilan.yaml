@@ -1,0 +1,95 @@
+# Example RepositoryBoard manifests for Defilan Technologies repositories.
+# Apply with: kubectl apply -f examples/repositoryboards-defilan.yaml
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: RepositoryBoard
+metadata:
+  name: llmkube
+  namespace: meitheal-system
+spec:
+  repo: defilantech/LLMKube
+  defaultBranch: main
+  gitHubAuthSecretRef:
+    name: meitheal-github-app
+  gateProfile:
+    language: go
+  defaults:
+    plannerAgentRef:
+      name: planner-deepseek-ring
+    escalationPlannerAgentRef:
+      name: planner-neon
+    allowCloudPlanners: false
+    coderAgentRef:
+      name: coder-deepseek-ring
+    escalationCoderAgentRef:
+      name: coder-qwen38fn
+    verifierAgentRef:
+      name: verifier-go
+    reviewerAgentRefs:
+      - name: reviewer-qwen38fn
+    requirePlanApproval: true
+  sync:
+    pollInterval: 60s
+    excludeLabels: ["wontfix", "blocked"]
+    autoDispatchLabel: meitheal/ready
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: RepositoryBoard
+metadata:
+  name: dluth
+  namespace: meitheal-system
+spec:
+  repo: defilantech/dluth
+  defaultBranch: main
+  gitHubAuthSecretRef:
+    name: meitheal-github-app
+  gateProfile:
+    language: rust
+    commands:
+      lint: "cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings"
+      test: "cargo test && bash tools/mutants.sh cpu"
+  defaults:
+    plannerAgentRef:
+      name: planner-deepseek-ring
+    escalationPlannerAgentRef:
+      name: planner-neon
+    allowCloudPlanners: false
+    coderAgentRef:
+      name: coder-deepseek-ring
+    verifierAgentRef:
+      name: verifier-rust
+    reviewerAgentRefs:
+      - name: reviewer-qwen38fn
+    requirePlanApproval: true
+  sync:
+    pollInterval: 60s
+    excludeLabels: ["wontfix", "gpu-only"]
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: RepositoryBoard
+metadata:
+  name: meitheal
+  namespace: meitheal-system
+spec:
+  repo: defilantech/meitheal
+  defaultBranch: main
+  gitHubAuthSecretRef:
+    name: meitheal-github-app
+  gateProfile:
+    language: go
+  defaults:
+    plannerAgentRef:
+      name: planner-deepseek-ring
+    escalationPlannerAgentRef:
+      name: planner-neon
+    allowCloudPlanners: false
+    coderAgentRef:
+      name: coder-deepseek-ring
+    verifierAgentRef:
+      name: verifier-go
+    reviewerAgentRefs:
+      - name: reviewer-qwen38fn
+    requirePlanApproval: true
+  sync:
+    pollInterval: 60s
+    excludeLabels: ["wontfix"]
