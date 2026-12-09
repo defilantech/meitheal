@@ -134,10 +134,11 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 ##@ Build
 
 .PHONY: build
-build: manifests generate fmt vet ## Build the meitheal CLI, operator and agent binaries into bin/.
+build: manifests generate fmt vet ## Build the meitheal CLI, operator, agent, and board binaries into bin/.
 	go build -o bin/meitheal ./cmd/meitheal
 	go build -o bin/meitheal-operator ./cmd/meitheal-operator
 	go build -o bin/meitheal-agent ./cmd/meitheal-agent
+	go build -o bin/meitheal-board ./cmd/meitheal-board
 
 # Every GOOS/GOARCH pair .goreleaser.yaml builds, per binary. CI builds only
 # linux, so a Unix-only call in a package the windows cli links surfaces
@@ -147,7 +148,9 @@ CROSS_BUILD_TARGETS ?= \
 	meitheal:darwin/arm64 meitheal:windows/amd64 \
 	meitheal-agent:linux/amd64 meitheal-agent:linux/arm64 \
 	meitheal-agent:darwin/amd64 meitheal-agent:darwin/arm64 \
-	meitheal-operator:linux/amd64 meitheal-operator:linux/arm64
+	meitheal-operator:linux/amd64 meitheal-operator:linux/arm64 \
+	meitheal-board:linux/amd64 meitheal-board:linux/arm64 \
+	meitheal-board:darwin/amd64 meitheal-board:darwin/arm64
 
 .PHONY: cross-build
 cross-build: ## Compile every binary for every OS and arch the release ships (no output kept).

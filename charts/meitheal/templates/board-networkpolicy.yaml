@@ -1,0 +1,25 @@
+{{- if and .Values.board.enabled .Values.board.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "meitheal.board.labels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- if .Values.board.networkPolicy.ingressFrom }}
+  ingress:
+    - from:
+        {{- toYaml .Values.board.networkPolicy.ingressFrom | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.board.service.port }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}

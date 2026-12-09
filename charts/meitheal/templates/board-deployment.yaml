@@ -1,0 +1,90 @@
+{{- if .Values.board.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.board.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "meitheal.board.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "meitheal.board.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "meitheal.board.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: board
+          image: "{{ .Values.board.image.repository }}:{{ default .Chart.AppVersion .Values.board.image.tag }}"
+          imagePullPolicy: {{ .Values.board.image.pullPolicy }}
+          args:
+            - --listen=0.0.0.0:{{ .Values.board.service.port }}
+            - --namespace={{ include "meitheal.namespace" . }}
+            - --auth={{ .Values.board.auth.mode }}
+            {{- if eq .Values.board.auth.mode "proxy" }}
+            - --proxy-header={{ .Values.board.auth.proxyHeader }}
+            {{- end }}
+            {{- if .Values.board.auth.allowedOrigins }}
+            - --allowed-origins={{ join "," .Values.board.auth.allowedOrigins }}
+            {{- end }}
+            {{- if .Values.board.readonly }}
+            - --readonly=true
+            {{- end }}
+            - --llmkube-discovery={{ .Values.board.llmkubeDiscovery.enabled }}
+          {{- if and (eq .Values.board.auth.mode "token") .Values.board.auth.existingSecret }}
+          env:
+            - name: MEITHEAL_BOARD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.board.auth.existingSecret }}
+                  key: {{ .Values.board.auth.secretKey }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.board.service.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.board.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "meitheal.fullname" . }}-board
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.board.service.type }}
+  selector:
+    {{- include "meitheal.board.labels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.board.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

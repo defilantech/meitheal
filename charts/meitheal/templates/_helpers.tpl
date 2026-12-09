@@ -67,6 +67,25 @@ app.kubernetes.io/component: operator
 {{- end }}
 
 {{/*
+Board pod labels = base selector + component=board.
+*/}}
+{{- define "meitheal.board.labels" -}}
+{{ include "meitheal.selectorLabels" . }}
+app.kubernetes.io/component: board
+{{- end }}
+
+{{/*
+ServiceAccount name for meitheal-board.
+*/}}
+{{- define "meitheal.board.serviceAccountName" -}}
+{{- if .Values.board.serviceAccount.create }}
+{{- default (printf "%s-board" (include "meitheal.fullname" .)) .Values.board.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.board.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
 Agent pod labels = base selector + component=agent.
 
 Release-scoped, NOT pool-scoped: the agent ServiceAccount/RBAC and the

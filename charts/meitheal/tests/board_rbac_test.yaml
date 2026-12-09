@@ -1,0 +1,91 @@
+suite: meitheal-board RBAC, Deployment, and NetworkPolicy invariants
+templates:
+  - templates/board-rbac.yaml
+  - templates/board-deployment.yaml
+  - templates/board-networkpolicy.yaml
+
+tests:
+  - it: renders nothing when board.enabled is false by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: board Role is namespace-scoped, grants zero Secrets access, and limits mutations to workloads/decisions
+    template: templates/board-rbac.yaml
+    set:
+      board.enabled: true
+    asserts:
+      - isKind:
+          of: Role
+        documentIndex: 1
+      - equal:
+          path: rules[0].resources
+          value:
+            - workloads
+            - decisions
+        documentIndex: 1
+      - equal:
+          path: rules[0].verbs
+          value:
+            - get
+            - list
+            - watch
+            - create
+            - patch
+        documentIndex: 1
+      - equal:
+          path: rules[1].resources
+          value:
+            - repositoryboards
+            - agentictasks
+            - agents
+            - fleetnodes
+        documentIndex: 1
+      - equal:
+          path: rules[1].verbs
+          value:
+            - get
+            - list
+            - watch
+        documentIndex: 1
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+        documentIndex: 1
+
+  - it: board Deployment enforces non-root readOnlyRootFilesystem and injects token via secretKeyRef
+    template: templates/board-deployment.yaml
+    set:
+      board.enabled: true
+    asserts:
+      - isKind:
+          of: Deployment
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].env[0].name
+          value: MEITHEAL_BOARD_TOKEN
+        documentIndex: 0
+
+  - it: board NetworkPolicy defaults to closed ingress when enabled
+    template: templates/board-networkpolicy.yaml
+    set:
+      board.enabled: true
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.policyTypes
+          value:
+            - Ingress
+      - isEmpty:
+          path: spec.ingress
