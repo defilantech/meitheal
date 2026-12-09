@@ -42,6 +42,7 @@ import (
 
 	meithealv1alpha1 "github.com/defilantech/meitheal/api/v1alpha1"
 	"github.com/defilantech/meitheal/internal/board"
+	boardui "github.com/defilantech/meitheal/internal/board/ui"
 )
 
 var scheme = runtime.NewScheme()
@@ -154,8 +155,9 @@ func main() {
 			Namespace: namespace,
 			Dynamic:   dynClient,
 		},
-		Broker: broker,
-		Auth:   authCfg,
+		Broker:    broker,
+		Auth:      authCfg,
+		UIHandler: boardui.Handler(),
 	}
 
 	httpSrv := &http.Server{

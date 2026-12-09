@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Meitheal Command Center</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <div>
+          <h1>Meitheal Command Center</h1>
+          <span class="subtitle">Kubernetes Virtual Coder Fleet</span>
+        </div>
+      </div>
+      <div id="sse-badge" class="status-pill status-connecting">Connecting…</div>
+      <div id="readonly-badge" class="status-pill status-warn hidden">Read-Only</div>
+    </div>
+    <div class="topbar-right">
+      <nav id="board-tabs" class="board-tabs" aria-label="Repository boards"></nav>
+      <button id="inbox-toggle" class="btn btn-attention" type="button">
+        Attention Needed <span id="inbox-count" class="badge">0</span>
+      </button>
+      <button id="logout-btn" class="btn btn-ghost hidden" type="button">Sign Out</button>
+    </div>
+  </header>
+
+  <section id="fleet-strip" class="fleet-strip" aria-label="Fleet hardware status">
+    <div class="fleet-strip-header">
+      <span class="section-label">Fleet Strip</span>
+      <span id="fleet-summary" class="muted"></span>
+    </div>
+    <div id="fleet-cards" class="fleet-cards"></div>
+  </section>
+
+  <main class="workspace">
+    <section id="kanban-board" class="kanban-grid" aria-label="Kanban board"></section>
+  </main>
+
+  <aside id="decision-drawer" class="drawer hidden" aria-label="Attention Needed inbox">
+    <div class="drawer-header">
+      <div>
+        <h2>Attention Needed</h2>
+        <span class="muted">Pending human Decisions across your fleet</span>
+      </div>
+      <button id="drawer-close" class="btn btn-ghost" type="button" aria-label="Close drawer">✕</button>
+    </div>
+    <div id="decision-list" class="drawer-body"></div>
+  </aside>
+
+  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card">
+      <h2 id="auth-title">Sign in to Meitheal Command Center</h2>
+      <p class="muted">Enter your board bearer token. It is exchanged for an HttpOnly SameSite=Strict session cookie.</p>
+      <form id="auth-form">
+        <label class="field-label" for="auth-token">Bearer Token</label>
+        <input id="auth-token" class="input" type="password" autocomplete="current-password" required />
+        <p id="auth-error" class="error-text hidden"></p>
+        <div class="modal-actions">
+          <button class="btn btn-primary" type="submit">Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
