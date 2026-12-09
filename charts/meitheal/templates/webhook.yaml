@@ -75,4 +75,20 @@ webhooks:
         operations: ["CREATE"]
         resources: ["agentictasks"]
         scope: Namespaced
+  - name: vdecision.meitheal.dev
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: {{ .Values.webhook.failurePolicy }}
+    clientConfig:
+      service:
+        name: {{ include "meitheal.webhook.serviceName" . }}
+        namespace: {{ include "meitheal.namespace" . }}
+        path: /validate-meitheal-dev-v1alpha1-decision
+      caBundle: {{ $certs.ca }}
+    rules:
+      - apiGroups: ["meitheal.dev"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["decisions"]
+        scope: Namespaced
 {{- end }}

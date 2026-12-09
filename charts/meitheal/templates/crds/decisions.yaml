@@ -1,0 +1,458 @@
+{{- if .Values.crds.install }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    {{- if .Values.crds.keep }}
+    helm.sh/resource-policy: keep
+    {{- end }}
+  name: decisions.meitheal.dev
+spec:
+  group: meitheal.dev
+  names:
+    kind: Decision
+    listKind: DecisionList
+    plural: decisions
+    shortNames:
+    - dec
+    singular: decision
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .spec.repo
+      name: Repo
+      type: string
+    - jsonPath: .spec.issue
+      name: Issue
+      type: integer
+    - jsonPath: .spec.resolution.answer
+      name: Answer
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Decision is a cluster-backed human judgment call parked by a planner, agent,
+          or controller. Agents may create Decisions but never answer them; humans
+          record spec.resolution through the CLI or Command Center.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec describes the parked question and its eventual human
+              resolution.
+            properties:
+              evidence:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Evidence holds structured key-value context (such as form schema JSON,
+                  gate failures, diff links, or unsliceable premise details).
+                type: object
+              issue:
+                description: Issue is the GitHub issue number associated with this
+                  decision.
+                format: int32
+                minimum: 0
+                type: integer
+              kind:
+                description: |-
+                  Kind discriminates the decision workflow and allowed resolution shape.
+                  Immutable once created.
+                enum:
+                - plan-approval
+                - unsliceable
+                - opencode-form
+                - needs-decision
+                - needs-split
+                - adjudicate
+                - escalate
+                type: string
+              options:
+                description: |-
+                  Options lists discrete answers offered to the human. Empty means any
+                  non-blank answer is accepted. When "decide" is listed, answers of the
+                  form "decide: <non-blank text>" are also accepted.
+                items:
+                  type: string
+                type: array
+              planSnapshot:
+                description: |-
+                  PlanSnapshot carries the proposed SlicePlan for kind=plan-approval so
+                  the UI and CLI can display and optionally edit it before dispatch.
+                properties:
+                  contract:
+                    description: |-
+                      Contract states pre-made design decisions and shared interfaces across
+                      slices in plain prose.
+                    minLength: 1
+                    type: string
+                  sharedIdentifiers:
+                    description: |-
+                      SharedIdentifiers pins exact whole-token symbols that cross a slice
+                      boundary so the reconcile task's PinnedCheck can verify them
+                      deterministically.
+                    items:
+                      description: |-
+                        SharedIdentifier pins one exact string that crosses a slice boundary (a
+                        metric name, config key, or CRD field). The reconcile task asserts the ID
+                        appears verbatim in the DefinedBy slice and every ReferencedBy slice; a
+                        missing pin is an authoritative drift. Part of Sliced Workloads (#1033).
+                      properties:
+                        definedBy:
+                          description: DefinedBy is the slice name that must produce
+                            the identifier.
+                          minLength: 1
+                          type: string
+                        id:
+                          description: ID is the exact string every listed slice must
+                            contain verbatim.
+                          minLength: 1
+                          type: string
+                        referencedBy:
+                          description: ReferencedBy are the slice names that must
+                            consume the identifier.
+                          items:
+                            type: string
+                          type: array
+                      required:
+                      - definedBy
+                      - id
+                      type: object
+                    type: array
+                  slices:
+                    description: |-
+                      Slices lists 1..8 work units. Each slice names the repo-relative files
+                      it owns and the concise, pre-decided instructions for its coder.
+                    items:
+                      description: PlannedSlice is one work unit within a SlicePlanSpec.
+                      properties:
+                        files:
+                          description: |-
+                            Files lists the repo-relative paths this slice owns. Must be clean
+                            relative paths without traversal or ".git" segments so a model-emitted
+                            plan cannot direct an agent outside the worktree.
+                          items:
+                            type: string
+                          minItems: 1
+                          type: array
+                        mirrorFile:
+                          description: |-
+                            MirrorFile optionally points the coder at an existing repo-relative file
+                            whose structure or tests should be mirrored.
+                          type: string
+                        name:
+                          description: |-
+                            Name identifies this slice within the plan and becomes the suffix of
+                            its emitted AgenticTask name.
+                          minLength: 1
+                          pattern: ^[a-z0-9][a-z0-9-]*$
+                          type: string
+                        requiredTest:
+                          description: |-
+                            RequiredTest names the concrete failing-without-fix test case this slice
+                            must add when changing behavior.
+                          type: string
+                        task:
+                          description: Task carries the concise, pre-decided implementation
+                            instructions.
+                          minLength: 1
+                          type: string
+                      required:
+                      - files
+                      - name
+                      - task
+                      type: object
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                required:
+                - contract
+                - slices
+                type: object
+              repo:
+                description: Repo is the GitHub repository ("owner/name") for UI grouping
+                  and lookup.
+                type: string
+              resolution:
+                description: |-
+                  Resolution is populated exclusively by a human (via meitheal-board or
+                  `meitheal decisions answer --cluster`). Forbidden at CREATE time and
+                  immutable once set; agent RBAC grants no update/patch on spec.
+                properties:
+                  answer:
+                    description: Answer is the chosen option or free-text form answer.
+                    minLength: 1
+                    type: string
+                  answeredAt:
+                    description: AnsweredAt records when the resolution was submitted.
+                    format: date-time
+                    type: string
+                  answeredBy:
+                    description: AnsweredBy records the authenticated user or CLI
+                      identity that answered.
+                    type: string
+                  editedPlan:
+                    description: |-
+                      EditedPlan optionally replaces PlanSnapshot when approving a plan with
+                      human modifications.
+                    properties:
+                      contract:
+                        description: |-
+                          Contract states pre-made design decisions and shared interfaces across
+                          slices in plain prose.
+                        minLength: 1
+                        type: string
+                      sharedIdentifiers:
+                        description: |-
+                          SharedIdentifiers pins exact whole-token symbols that cross a slice
+                          boundary so the reconcile task's PinnedCheck can verify them
+                          deterministically.
+                        items:
+                          description: |-
+                            SharedIdentifier pins one exact string that crosses a slice boundary (a
+                            metric name, config key, or CRD field). The reconcile task asserts the ID
+                            appears verbatim in the DefinedBy slice and every ReferencedBy slice; a
+                            missing pin is an authoritative drift. Part of Sliced Workloads (#1033).
+                          properties:
+                            definedBy:
+                              description: DefinedBy is the slice name that must produce
+                                the identifier.
+                              minLength: 1
+                              type: string
+                            id:
+                              description: ID is the exact string every listed slice
+                                must contain verbatim.
+                              minLength: 1
+                              type: string
+                            referencedBy:
+                              description: ReferencedBy are the slice names that must
+                                consume the identifier.
+                              items:
+                                type: string
+                              type: array
+                          required:
+                          - definedBy
+                          - id
+                          type: object
+                        type: array
+                      slices:
+                        description: |-
+                          Slices lists 1..8 work units. Each slice names the repo-relative files
+                          it owns and the concise, pre-decided instructions for its coder.
+                        items:
+                          description: PlannedSlice is one work unit within a SlicePlanSpec.
+                          properties:
+                            files:
+                              description: |-
+                                Files lists the repo-relative paths this slice owns. Must be clean
+                                relative paths without traversal or ".git" segments so a model-emitted
+                                plan cannot direct an agent outside the worktree.
+                              items:
+                                type: string
+                              minItems: 1
+                              type: array
+                            mirrorFile:
+                              description: |-
+                                MirrorFile optionally points the coder at an existing repo-relative file
+                                whose structure or tests should be mirrored.
+                              type: string
+                            name:
+                              description: |-
+                                Name identifies this slice within the plan and becomes the suffix of
+                                its emitted AgenticTask name.
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]*$
+                              type: string
+                            requiredTest:
+                              description: |-
+                                RequiredTest names the concrete failing-without-fix test case this slice
+                                must add when changing behavior.
+                              type: string
+                            task:
+                              description: Task carries the concise, pre-decided implementation
+                                instructions.
+                              minLength: 1
+                              type: string
+                          required:
+                          - files
+                          - name
+                          - task
+                          type: object
+                        maxItems: 8
+                        minItems: 1
+                        type: array
+                    required:
+                    - contract
+                    - slices
+                    type: object
+                  note:
+                    description: |-
+                      Note carries optional human guidance attached to a re-plan, revision,
+                      or escalation decision.
+                    type: string
+                required:
+                - answer
+                type: object
+              stage:
+                description: |-
+                  Stage names the pipeline stage that parked this decision (e.g. plan,
+                  watch, verify, review). Immutable once created.
+                minLength: 1
+                type: string
+              summary:
+                description: Summary is a concise human-readable prompt shown in the
+                  CLI and Kanban UI.
+                minLength: 1
+                type: string
+              taskRef:
+                description: |-
+                  TaskRef optionally names the specific AgenticTask in the same namespace
+                  (for example, an active opencode-form question).
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              workloadRef:
+                description: WorkloadRef optionally names the owning Workload in the
+                  same namespace.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+            required:
+            - kind
+            - stage
+            - summary
+            type: object
+          status:
+            description: status tracks Pending -> Answered -> Applied lifecycle state.
+            properties:
+              appliedAt:
+                description: |-
+                  AppliedAt records when the consuming controller or agent acted on the
+                  human resolution.
+                format: date-time
+                type: string
+              conditions:
+                description: Conditions surface lifecycle signals (e.g. Answered,
+                  Applied).
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              phase:
+                description: Phase tracks Pending -> Answered -> Applied (or Expired
+                  / Dismissed).
+                enum:
+                - Pending
+                - Answered
+                - Applied
+                - Expired
+                - Dismissed
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

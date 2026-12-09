@@ -43,3 +43,23 @@ webhooks:
     resources:
     - agentictasks
   sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-meitheal-dev-v1alpha1-decision
+  failurePolicy: Fail
+  name: vdecision.meitheal.dev
+  rules:
+  - apiGroups:
+    - meitheal.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - decisions
+  sideEffects: None

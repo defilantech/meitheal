@@ -44,6 +44,16 @@ rules:
     resources: ["agentictasks/status"]
     verbs: ["get", "update", "patch"]
 
+  # Decision parking: agents may create and watch Decisions (e.g.
+  # opencode-form) and mark status Applied once consumed, but MUST NOT
+  # update or patch Decision spec (so an agent can never self-answer).
+  - apiGroups: ["meitheal.dev"]
+    resources: ["decisions"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["meitheal.dev"]
+    resources: ["decisions/status"]
+    verbs: ["get", "update", "patch"]
+
   # Read the referenced Agent CR + the InferenceService it points at
   # to resolve the executor's base URL.
   - apiGroups: ["meitheal.dev"]

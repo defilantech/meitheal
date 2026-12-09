@@ -187,6 +187,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := (&meithealcontroller.DecisionReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Decision")
+		os.Exit(1)
+	}
+
 	if serveWebhooks {
 		if err := meithealwebhook.SetupAgentWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Agent")
@@ -194,6 +202,10 @@ func main() {
 		}
 		if err := meithealwebhook.SetupAgenticTaskWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "AgenticTask")
+			os.Exit(1)
+		}
+		if err := meithealwebhook.SetupDecisionWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "Decision")
 			os.Exit(1)
 		}
 		setupLog.Info("validating webhooks enabled", "certDir", webhookCertDir, "port", webhookPort)

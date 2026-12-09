@@ -33,6 +33,15 @@ rules:
   - apiGroups: ["meitheal.dev"]
     resources: ["agentictasks", "agents"]
     verbs: ["get", "list", "watch"]
+  # Job-mode coders may park and watch Decisions (e.g. opencode-form) and
+  # mark status Applied once consumed, but MUST NOT update or patch Decision
+  # spec so a coder can never self-answer a human decision.
+  - apiGroups: ["meitheal.dev"]
+    resources: ["decisions"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["meitheal.dev"]
+    resources: ["decisions/status"]
+    verbs: ["get", "update", "patch"]
   - apiGroups: ["inference.llmkube.dev"]
     resources: ["inferenceservices"]
     verbs: ["get", "list", "watch"]

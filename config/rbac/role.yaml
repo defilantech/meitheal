@@ -17,6 +17,7 @@ rules:
   resources:
   - agentictasks
   - agents
+  - decisions
   - fleetnodes
   - workloads
   verbs:
@@ -33,6 +34,7 @@ rules:
   - agentictasks/finalizers
   - agentreleases/finalizers
   - agents/finalizers
+  - decisions/finalizers
   - fleetnodes/finalizers
   - workloads/finalizers
   verbs:
@@ -43,6 +45,7 @@ rules:
   - agentictasks/status
   - agentreleases/status
   - agents/status
+  - decisions/status
   - fleetnodes/status
   - workloads/status
   verbs:

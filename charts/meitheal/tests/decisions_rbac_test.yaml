@@ -1,0 +1,53 @@
+suite: Decision RBAC and webhook invariants
+templates:
+  - templates/agent-rbac.yaml
+  - templates/coder-rbac.yaml
+  - templates/operator-rbac.yaml
+  - templates/webhook.yaml
+
+tests:
+  - it: agent ClusterRole grants create on decisions without update or patch on spec
+    template: templates/agent-rbac.yaml
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: rules
+          content:
+            apiGroups: ["meitheal.dev"]
+            resources: ["decisions"]
+            verbs: ["get", "list", "watch", "create"]
+      - documentIndex: 1
+        contains:
+          path: rules
+          content:
+            apiGroups: ["meitheal.dev"]
+            resources: ["decisions/status"]
+            verbs: ["get", "update", "patch"]
+
+  - it: coder Role grants create on decisions without update or patch on spec
+    template: templates/coder-rbac.yaml
+    asserts:
+      - documentIndex: 1
+        contains:
+          path: rules
+          content:
+            apiGroups: ["meitheal.dev"]
+            resources: ["decisions"]
+            verbs: ["get", "list", "watch", "create"]
+      - documentIndex: 1
+        contains:
+          path: rules
+          content:
+            apiGroups: ["meitheal.dev"]
+            resources: ["decisions/status"]
+            verbs: ["get", "update", "patch"]
+
+  - it: webhook configuration registers vdecision.meitheal.dev on CREATE and UPDATE
+    template: templates/webhook.yaml
+    asserts:
+      - documentIndex: 2
+        contains:
+          path: webhooks
+          content:
+            name: vdecision.meitheal.dev
+          any: true
