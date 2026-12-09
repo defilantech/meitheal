@@ -372,4 +372,53 @@ var _ = Describe("AgenticTaskReconciler claim expiry", func() {
 		Expect(k8sClient.Get(ctx, nn(task), &fresh)).To(Succeed())
 		Expect(fresh.Annotations[claimExpiriesAnnotation]).To(Equal("3"))
 	})
+
+	It("releases an unstarted Scheduled task on an always-on=false node without burning a strike", func() {
+		// A sleeping laptop (always-on=false) that goes offline after assignment
+		// before the task ever reached Running releases cleanly with 0 strikes.
+		node := newFleetNode("laptop-sleep-node")
+		node.Labels = map[string]string{"always-on": "false"}
+		Expect(k8sClient.Create(ctx, node)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
+		setStaleNode(node)
+
+		task := newTask("laptop-scheduled-task")
+		Expect(k8sClient.Create(ctx, task)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, task) })
+		setAssignedRunning(task, meithealv1alpha1.AgenticTaskPhaseScheduled, node.Name)
+
+		res, err := reconciler.Reconcile(ctx, reqFor(task))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeZero())
+
+		var fresh meithealv1alpha1.AgenticTask
+		Expect(k8sClient.Get(ctx, nn(task), &fresh)).To(Succeed())
+		Expect(fresh.Status.Phase).To(Equal(meithealv1alpha1.AgenticTaskPhasePending))
+		Expect(fresh.Status.AssignedNode).To(BeEmpty())
+		Expect(fresh.Annotations[claimExpiriesAnnotation]).To(BeEmpty())
+	})
+
+	It("still counts a strike when a Running task expires on an always-on=false node", func() {
+		// Once the task is Running, a sleeping laptop still consumes a strike so
+		// poison-pill tasks cannot loop forever across sleeping nodes.
+		node := newFleetNode("laptop-running-node")
+		node.Labels = map[string]string{"always-on": "false"}
+		Expect(k8sClient.Create(ctx, node)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
+		setStaleNode(node)
+
+		task := newTask("laptop-running-task")
+		Expect(k8sClient.Create(ctx, task)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, task) })
+		setAssignedRunning(task, meithealv1alpha1.AgenticTaskPhaseRunning, node.Name)
+
+		res, err := reconciler.Reconcile(ctx, reqFor(task))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeZero())
+
+		var fresh meithealv1alpha1.AgenticTask
+		Expect(k8sClient.Get(ctx, nn(task), &fresh)).To(Succeed())
+		Expect(fresh.Status.Phase).To(Equal(meithealv1alpha1.AgenticTaskPhasePending))
+		Expect(fresh.Annotations[claimExpiriesAnnotation]).To(Equal("1"))
+	})
 })
