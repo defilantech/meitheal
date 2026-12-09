@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.1.3](https://github.com/defilantech/meitheal/compare/v0.1.2...v0.1.3) (2026-12-09)
+
+
+### Features
+
+* **agent:** add direct opencode serve driver with Decision form relay ([#71](https://github.com/defilantech/meitheal/issues/71)) ([4224ea8](https://github.com/defilantech/meitheal/commit/4224ea8650f3d3ae3e3b6056ce472c0a8867f65e))
+* **api:** add Decision CRD, validating webhook, and cluster CLI ([#66](https://github.com/defilantech/meitheal/issues/66)) ([6f19fa1](https://github.com/defilantech/meitheal/commit/6f19fa1ff5babfcc903d2e7378c11bbd550f3bcd))
+* **api:** add RepositoryBoard CRD and ETag GitHub issue/PR sync controller ([#73](https://github.com/defilantech/meitheal/issues/73)) ([2a63ca1](https://github.com/defilantech/meitheal/commit/2a63ca17807f7904fba1685b631ae5094b540c20))
+* **board:** add cmd/meitheal-board API server, K8s Informers, and SSE stream ([#74](https://github.com/defilantech/meitheal/issues/74)) ([acab57c](https://github.com/defilantech/meitheal/commit/acab57c54d6c48800414224dbb7fbfdc7a4f66c4))
+* **board:** add Docker/GoReleaser packaging, Workload cancel reconciliation, and lab manifests ([#76](https://github.com/defilantech/meitheal/issues/76)) ([0721c15](https://github.com/defilantech/meitheal/commit/0721c152274b5a134318881d8fa6a5fed6891a13))
+* **board:** embed Kanban SPA, Fleet Strip, and Decision inbox into meitheal-board ([#75](https://github.com/defilantech/meitheal/issues/75)) ([cb27631](https://github.com/defilantech/meitheal/commit/cb276317ef94315e359fc2e1811abcb61a36491b))
+* **planner:** add in-cluster plan task and Workload approval lifecycle ([#68](https://github.com/defilantech/meitheal/issues/68)) ([4985160](https://github.com/defilantech/meitheal/commit/4985160c5bca8c4031a548962ca69ee635f3a3f2))
+* **scheduler:** serialize concurrent tasks with overlapping ownedFiles ([#69](https://github.com/defilantech/meitheal/issues/69)) ([86fabf7](https://github.com/defilantech/meitheal/commit/86fabf7bd85f52f987d023ce65ffe2a33cf45320))
+
+
+### Bug Fixes
+
+* **agent:** fence pushes and PRs on claim ownership and add structured plan PR body ([#72](https://github.com/defilantech/meitheal/issues/72)) ([2e8ecb5](https://github.com/defilantech/meitheal/commit/2e8ecb52366cdb38501270d9ccd0c69f205a1a9d))
+
+
+### Documentation
+
+* add Command Center Phase 1 and 2 architecture proposal ([#65](https://github.com/defilantech/meitheal/issues/65)) ([9563be3](https://github.com/defilantech/meitheal/commit/9563be38e4b46bec6ccc8c57b0d5f8d762263020))
+
 ## [0.1.2](https://github.com/defilantech/meitheal/compare/v0.1.1...v0.1.2) (2026-11-27)
 
 
