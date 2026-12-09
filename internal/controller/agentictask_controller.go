@@ -1119,6 +1119,17 @@ func (r *AgenticTaskReconciler) checkClaimExpiry(ctx context.Context, task *meit
 
 	nodeName := task.Status.AssignedNode
 
+	// A laptop (always-on=false) that sleeps right after assignment before the
+	// task ever reached Running should release cleanly without burning a
+	// 3-strike expiry against the task.
+	if !nodeNotFound && node.Labels["always-on"] == "false" &&
+		task.Status.Phase == meithealv1alpha1.AgenticTaskPhaseScheduled {
+		log.Info("claim expired before Running on non-always-on node; releasing without strike",
+			"task", task.Name, "node", nodeName, "heartbeat", lastHeartbeatMsg)
+		return r.releaseExpiredClaim(ctx, task, nodeName,
+			lastHeartbeatMsg+" (unstarted sleep on non-always-on node)")
+	}
+
 	if prior >= claimExpiryLimit {
 		// 3-strike limit reached: terminal-fail.
 		log.Info("claim expiry limit reached; terminal-failing task",

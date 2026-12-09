@@ -1655,6 +1655,10 @@ func (e *NativeAgentLoopExecutor) commitPushAttempt(
 		return "", envtestTouched, e.commitRejectedResult(start, tref, lr, branch, commitErr)
 	}
 
+	if err := e.verifyClaimOwnership(ctx, task); err != nil {
+		return sha, envtestTouched, e.claimLostResult(start, tref, lr, branch, err)
+	}
+
 	if err := repo.Push(ctx, repo.PushOptions{
 		Workspace: workspace,
 		Branch:    branch,
@@ -2910,6 +2914,11 @@ func (e *NativeAgentLoopExecutor) maybeRefreshPRBody(
 	if forkOwner, _ := gitRemoteOwnerRepo(cloneURL); forkOwner != "" {
 		head = forkOwner + ":" + branch
 	}
+	if err := e.verifyClaimOwnership(ctx, task); err != nil {
+		log.Error(err, "PR body refresh aborted: claim ownership lost",
+			"repo", task.Spec.Payload.Repo, "branch", branch)
+		return
+	}
 	prURL, err := ch.PullRequestUpdate(ctx, task.Spec.Payload.Repo, head, body)
 	// Three outcomes, and only one of them is a failure. A real error is
 	// worth an error line. ("", nil) means there is simply no open PR for
@@ -3002,9 +3011,14 @@ func (e *NativeAgentLoopExecutor) openPullRequest(
 	if fromDescription {
 		body = githubpr.DescriptionBody(body, p.Issue,
 			task.Labels["meitheal.dev/workload"])
+	} else if structured := e.structuredPlanPRBody(ctx, task, body); structured != "" {
+		body = structured
 	} else {
 		body = githubpr.PRBody(githubpr.FindTemplate(workspace), body,
 			p.Issue, task.Labels["meitheal.dev/workload"])
+	}
+	if err := e.verifyClaimOwnership(ctx, task); err != nil {
+		return "", err
 	}
 	prURL, _, err := ch.EnsureChangeRequest(ctx, p.Repo, head,
 		baseBranchOrDefault(p.BaseBranch), title, body, draft)
@@ -3073,6 +3087,11 @@ func (e *NativeAgentLoopExecutor) maybePreserveGateFailedBranch(
 	})
 	if err != nil {
 		log.Error(err, "gate-failed preserve: commit failed; not preserving branch")
+		return
+	}
+	if err := e.verifyClaimOwnership(ctx, task); err != nil {
+		log.Error(err, "gate-failed preserve: aborted push because claim ownership lost",
+			"branch", branch)
 		return
 	}
 	if err := repo.Push(ctx, repo.PushOptions{
@@ -3188,6 +3207,12 @@ func (e *NativeAgentLoopExecutor) preserveUnsuccessfulLoopBranch(
 	}
 	if commitErr != nil {
 		log.Error(commitErr, "unsuccessful-loop preserve: commit failed; not preserving branch")
+		return r
+	}
+
+	if err := e.verifyClaimOwnership(ctx, task); err != nil {
+		log.Error(err, "unsuccessful-loop preserve: aborted push because claim ownership lost",
+			"branch", branch)
 		return r
 	}
 
