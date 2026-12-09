@@ -105,6 +105,7 @@ const defaultDepWaitBudget = 1 * time.Hour
 // +kubebuilder:rbac:groups=meitheal.dev,resources=fleetnodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=modelprofiles,verbs=get;list;watch
+// +kubebuilder:rbac:groups=meitheal.dev,resources=workloads,verbs=get;list;watch
 
 // Reconcile drives a single AgenticTask toward Scheduled.
 func (r *AgenticTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -240,13 +241,10 @@ func (r *AgenticTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return r.failTask(ctx, &task, "UpstreamFailed", cascadeMsg)
 	}
 
-	// Wait if any dependency is still pre-terminal.
-	allSucceeded, err := r.allDepsSucceeded(ctx, &task)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !allSucceeded {
-		return ctrl.Result{RequeueAfter: requeueWaitingForDeps}, nil
+	// Wait if any dependency is still pre-terminal or if another active task /
+	// Dispatched Workload holds an overlapping file lock on the same repo.
+	if waiting, res, err := r.waitForDepsAndFileLock(ctx, &task); err != nil || waiting {
+		return res, err
 	}
 
 	// Resolve the effective RequiredCapability. When spec.agentRef is set
