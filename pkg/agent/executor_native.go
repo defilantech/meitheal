@@ -745,7 +745,8 @@ func setupTaskBranch(
 	// design (ResolveCloneURL contract) and keep the fork-HEAD fallback.
 	if !codehost.IsValidRepoSlug(task.Spec.Payload.Repo) {
 		switch task.Spec.Kind {
-		case meithealv1alpha1.AgenticTaskKindIssueFix,
+		case meithealv1alpha1.AgenticTaskKindPlan,
+			meithealv1alpha1.AgenticTaskKindIssueFix,
 			meithealv1alpha1.AgenticTaskKindVerify,
 			meithealv1alpha1.AgenticTaskKindReview:
 			return fmt.Errorf(
@@ -994,21 +995,11 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 
 	verdict, normalizedReason := normalizeModelVerdict(loopRes.Terminal.Verdict)
 
-	// #1839 rebase-conflict guard: this task started mid-rebase (the executor
-	// left an unfinished rebase for the coder to resolve). A GO must not land
-	// unless the rebase actually completed cleanly — a still-mid-rebase or
-	// still-conflicted tree is proof the coder did not finish, and committing
-	// it would push a half-applied or merged-work-reverting branch. Downgrade
-	// to INCOMPLETE, preserving the #1042/#1364 invariant. Only GO is gated;
-	// a non-GO terminal already routes without committing.
-	if rebaseConflict != nil && verdict == meithealv1alpha1.AgenticTaskVerdictGo {
-		if unresolved, why := repo.RebaseUnresolved(ctx, workspace, rebaseConflict.BaseSHA); unresolved {
-			log.Info("rebase conflict left unresolved on GO; downgrading to INCOMPLETE",
-				"reason", why, "files", rebaseConflict.Files)
-			return e.incompleteResult(start, transcriptRef, loopRes,
-				meithealv1alpha1.FailureRebaseConflictUnresolved,
-				"rebase conflict unresolved: "+why), nil
-		}
+	// #1839 rebase-conflict guard and read-only planner finalization.
+	if r := e.checkPreCommitResult(
+		ctx, log, task, workspace, start, transcriptRef, loopRes, verdict, rebaseConflict,
+	); r != nil {
+		return r, nil
 	}
 
 	// 9. Non-GO verdicts: no commit, no push, just record the model's
@@ -4013,6 +4004,8 @@ func buildUserPrompt(task *meithealv1alpha1.AgenticTask) string {
 			b.WriteString("\n")
 			b.WriteString(block)
 		}
+	case meithealv1alpha1.AgenticTaskKindPlan:
+		b.WriteString(buildPlanUserPrompt(p))
 	default:
 		// Freeform / other kinds: pass payload prompt through unchanged.
 		// We guarantee a non-empty content field on the wire even when
@@ -4696,12 +4689,14 @@ func fetchIssueBodyIfNeeded(
 	if items == nil {
 		return
 	}
-	if task.Spec.Kind != meithealv1alpha1.AgenticTaskKindIssueFix {
+	if task.Spec.Kind != meithealv1alpha1.AgenticTaskKindIssueFix &&
+		task.Spec.Kind != meithealv1alpha1.AgenticTaskKindPlan {
 		return
 	}
-	if task.Spec.Payload.Prompt != "" && task.Spec.Payload.ReviseFromBranch == "" {
+	if task.Spec.Kind == meithealv1alpha1.AgenticTaskKindIssueFix &&
+		task.Spec.Payload.Prompt != "" && task.Spec.Payload.ReviseFromBranch == "" {
 		// Pre-#951 contract: a composed prompt owns the task context.
-		// Only revision tasks append the issue behind their feedback.
+		// Only revision and plan tasks append the issue behind their prompt.
 		return
 	}
 	if task.Spec.Payload.Issue <= 0 {

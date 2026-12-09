@@ -152,6 +152,8 @@ const conditionTypeCrossStageContradiction = "CrossStageContradiction"
 // +kubebuilder:rbac:groups=meitheal.dev,resources=workloads/finalizers,verbs=update
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agentictasks,verbs=create;get;list;watch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agents,verbs=get;list;watch
+// +kubebuilder:rbac:groups=meitheal.dev,resources=decisions,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=meitheal.dev,resources=decisions/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -180,6 +182,16 @@ func (r *WorkloadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	children, err := r.listChildren(ctx, &workload)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list children: %w", err)
+	}
+
+	// Planner-driven Workloads (no explicit Pipeline, PlannerAgentRef set) run
+	// through Planning -> Planned (Decision approval) -> Dispatched before
+	// handing off to normal child rollup once execution tasks exist.
+	if isPlannerDriven(&workload) {
+		planTasks, execTasks := partitionPlanChildren(&workload, children)
+		if len(execTasks) == 0 {
+			return r.reconcilePlannerWorkload(ctx, &workload, planTasks)
+		}
 	}
 
 	if len(children) > 0 {
@@ -213,6 +225,10 @@ func (r *WorkloadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// that are genuinely gone, computed before that filtering (#1743).
 		var missingPlanned []string
 		children, missingPlanned = observeChildren(&workload, children)
+		// Drop superseded plan tasks once execution tasks exist so a failed
+		// or unsliceable first plan attempt never pins rollup to Failed after
+		// a replan succeeded and expanded.
+		children = filterSupersededPlanTasks(&workload, children)
 		// observeChildren flags a planned ref the cache has not observed
 		// yet; confirm genuine absence against the API before reporting it
 		// (#1744). No-op without an APIReader.
@@ -648,6 +664,12 @@ func (r *WorkloadReconciler) rollup(
 	w.Status.FailedTasks = cls.failed
 	w.Status.IncompleteTasks = cls.incomplete
 	w.Status.ContradictedTasks = cls.contradicted
+	if prURL := extractPullRequestURL(children); prURL != "" {
+		w.Status.PullRequestURL = prURL
+	}
+	if pending, err := r.countPendingDecisions(ctx, w); err == nil {
+		w.Status.PendingDecisions = pending
+	}
 
 	computeTerminalState(w, cls, now)
 	r.emitAlreadyResolvedCondition(w, cls, now)
@@ -1168,11 +1190,13 @@ func (r *WorkloadReconciler) failWorkload(ctx context.Context, w *meithealv1alph
 }
 
 // SetupWithManager wires the reconciler. Owns(AgenticTask) re-queues us on
-// child status changes for rollup.
+// child status changes for rollup, and Owns(Decision) re-queues us when a
+// human answers a plan-approval or unsliceable Decision.
 func (r *WorkloadReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&meithealv1alpha1.Workload{}).
 		Owns(&meithealv1alpha1.AgenticTask{}).
+		Owns(&meithealv1alpha1.Decision{}).
 		Named("workload").
 		Complete(r)
 }

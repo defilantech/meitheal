@@ -2546,6 +2546,7 @@ spec:
               kind:
                 description: Kind selects the work type and payload shape.
                 enum:
+                - plan
                 - issue-fix
                 - verify
                 - review
@@ -2686,6 +2687,14 @@ spec:
                       the Workload's artifact — without this the pipeline ends at a
                       reviewed-but-unopened branch (#937).
                     type: boolean
+                  ownedFiles:
+                    description: |-
+                      OwnedFiles lists the repo-relative files assigned to an issue-fix task
+                      expanded from a SlicePlanSpec, used for overlap serialization and scope
+                      checks.
+                    items:
+                      type: string
+                    type: array
                   prompt:
                     description: Prompt is the agent input. Required for freeform.
                     type: string

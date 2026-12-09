@@ -336,6 +336,59 @@ type WorkloadSpec struct {
 	// policy without a live Workload GET.
 	// +optional
 	VerdictPolicy *VerdictPolicy `json:"verdictPolicy,omitempty"`
+
+	// PlannerAgentRef enables the in-cluster planning stage when Pipeline is
+	// empty: the WorkloadReconciler emits a read-only AgenticTask (kind=plan)
+	// using this Agent, validates the resulting SlicePlanSpec, optionally
+	// parks a plan-approval Decision, and then expands the approved plan into
+	// single-slice or sliced execution tasks.
+	// +optional
+	PlannerAgentRef *corev1.LocalObjectReference `json:"plannerAgentRef,omitempty"`
+
+	// EscalationPlannerAgentRef names an optional stronger/cloud planner Agent
+	// (e.g. Neon via cloud-proxy) invoked when a human answers a plan-approval
+	// or unsliceable Decision with "replan-escalation". Subject to the same
+	// AllowCloudPlanners and operator --allow-cloud-providers sovereignty gates.
+	// +optional
+	EscalationPlannerAgentRef *corev1.LocalObjectReference `json:"escalationPlannerAgentRef,omitempty"`
+
+	// AllowCloudPlanners gates whether PlannerAgentRef or
+	// EscalationPlannerAgentRef may dispatch when the referenced Agent uses a
+	// non-local provider (e.g. cloud-proxy). Defaults closed (false) so
+	// air-gapped or local-first Workloads never send source context off-cluster
+	// without explicit opt-in; also subordinate to --allow-cloud-providers.
+	// +optional
+	AllowCloudPlanners *bool `json:"allowCloudPlanners,omitempty"`
+
+	// RequirePlanApproval pauses a planner-driven Workload in Phase=Planned
+	// with a Decision (kind=plan-approval) before fanning out coder tasks.
+	// Three-valued: nil defaults to true; explicit *false auto-dispatches once
+	// the planner emits a valid SlicePlanSpec.
+	// +optional
+	RequirePlanApproval *bool `json:"requirePlanApproval,omitempty"`
+
+	// BaseBranch selects the upstream base branch for planner-driven Workloads
+	// (cloned by the planner and used as the base for slice/integration
+	// branches). Defaults to "main" when empty.
+	// +optional
+	BaseBranch string `json:"baseBranch,omitempty"`
+
+	// IntegrateAgentRef optionally names the deterministic Agent used for the
+	// integrate task when a SlicePlanSpec has 2+ slices. Falls back to
+	// VerifierAgentRef, then CoderAgentRef when unset.
+	// +optional
+	IntegrateAgentRef *corev1.LocalObjectReference `json:"integrateAgentRef,omitempty"`
+
+	// ReconcileAgentRef optionally names the Agent used for the reconcile task
+	// when a SlicePlanSpec has 2+ slices. Falls back to ReviewerAgentRefs[0],
+	// then CoderAgentRef when unset.
+	// +optional
+	ReconcileAgentRef *corev1.LocalObjectReference `json:"reconcileAgentRef,omitempty"`
+
+	// ApprovedPlan optionally supplies or locks in a pre-validated
+	// SlicePlanSpec, skipping the plan-approval pause when set.
+	// +optional
+	ApprovedPlan *SlicePlanSpec `json:"approvedPlan,omitempty"`
 }
 
 // PipelineStep is one step in an explicit Workload pipeline. Each step
@@ -455,6 +508,21 @@ type WorkloadStatus struct {
 	// for this workload. Set after the planner runs.
 	// +optional
 	PlannerModel string `json:"plannerModel,omitempty"`
+
+	// ActivePlan records the latest validated SlicePlanSpec emitted by the
+	// in-cluster planner task (or supplied via spec.approvedPlan).
+	// +optional
+	ActivePlan *SlicePlanSpec `json:"activePlan,omitempty"`
+
+	// PullRequestURL records the GitHub pull request URL opened by a terminal
+	// review or coder task, when present in task result extras.
+	// +optional
+	PullRequestURL string `json:"pullRequestURL,omitempty"`
+
+	// PendingDecisions counts open (Phase=Pending) Decision CRs owned by this
+	// Workload.
+	// +optional
+	PendingDecisions int32 `json:"pendingDecisions,omitempty"`
 
 	// Conditions track standard signals: Planned, Dispatched, Completed.
 	// +listType=map

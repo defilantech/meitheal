@@ -65,6 +65,14 @@ spec:
           spec:
             description: spec is the user-supplied intent.
             properties:
+              allowCloudPlanners:
+                description: |-
+                  AllowCloudPlanners gates whether PlannerAgentRef or
+                  EscalationPlannerAgentRef may dispatch when the referenced Agent uses a
+                  non-local provider (e.g. cloud-proxy). Defaults closed (false) so
+                  air-gapped or local-first Workloads never send source context off-cluster
+                  without explicit opt-in; also subordinate to --allow-cloud-providers.
+                type: boolean
               allowCloudReviewers:
                 description: |-
                   AllowCloudReviewers gates whether reviewer Agents whose
@@ -95,6 +103,106 @@ spec:
                   the stale ref is their own previous attempt. Copied onto every
                   synthesized issue-batch task payload.
                 type: boolean
+              approvedPlan:
+                description: |-
+                  ApprovedPlan optionally supplies or locks in a pre-validated
+                  SlicePlanSpec, skipping the plan-approval pause when set.
+                properties:
+                  contract:
+                    description: |-
+                      Contract states pre-made design decisions and shared interfaces across
+                      slices in plain prose.
+                    minLength: 1
+                    type: string
+                  sharedIdentifiers:
+                    description: |-
+                      SharedIdentifiers pins exact whole-token symbols that cross a slice
+                      boundary so the reconcile task's PinnedCheck can verify them
+                      deterministically.
+                    items:
+                      description: |-
+                        SharedIdentifier pins one exact string that crosses a slice boundary (a
+                        metric name, config key, or CRD field). The reconcile task asserts the ID
+                        appears verbatim in the DefinedBy slice and every ReferencedBy slice; a
+                        missing pin is an authoritative drift. Part of Sliced Workloads (#1033).
+                      properties:
+                        definedBy:
+                          description: DefinedBy is the slice name that must produce
+                            the identifier.
+                          minLength: 1
+                          type: string
+                        id:
+                          description: ID is the exact string every listed slice must
+                            contain verbatim.
+                          minLength: 1
+                          type: string
+                        referencedBy:
+                          description: ReferencedBy are the slice names that must
+                            consume the identifier.
+                          items:
+                            type: string
+                          type: array
+                      required:
+                      - definedBy
+                      - id
+                      type: object
+                    type: array
+                  slices:
+                    description: |-
+                      Slices lists 1..8 work units. Each slice names the repo-relative files
+                      it owns and the concise, pre-decided instructions for its coder.
+                    items:
+                      description: PlannedSlice is one work unit within a SlicePlanSpec.
+                      properties:
+                        files:
+                          description: |-
+                            Files lists the repo-relative paths this slice owns. Must be clean
+                            relative paths without traversal or ".git" segments so a model-emitted
+                            plan cannot direct an agent outside the worktree.
+                          items:
+                            type: string
+                          minItems: 1
+                          type: array
+                        mirrorFile:
+                          description: |-
+                            MirrorFile optionally points the coder at an existing repo-relative file
+                            whose structure or tests should be mirrored.
+                          type: string
+                        name:
+                          description: |-
+                            Name identifies this slice within the plan and becomes the suffix of
+                            its emitted AgenticTask name.
+                          minLength: 1
+                          pattern: ^[a-z0-9][a-z0-9-]*$
+                          type: string
+                        requiredTest:
+                          description: |-
+                            RequiredTest names the concrete failing-without-fix test case this slice
+                            must add when changing behavior.
+                          type: string
+                        task:
+                          description: Task carries the concise, pre-decided implementation
+                            instructions.
+                          minLength: 1
+                          type: string
+                      required:
+                      - files
+                      - name
+                      - task
+                      type: object
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                required:
+                - contract
+                - slices
+                type: object
+              baseBranch:
+                description: |-
+                  BaseBranch selects the upstream base branch for planner-driven Workloads
+                  (cloned by the planner and used as the base for slice/integration
+                  branches). Defaults to "main" when empty.
+                type: string
               coderAgentRef:
                 description: |-
                   CoderAgentRef is required when Issues is set: names the same-
@@ -146,6 +254,24 @@ spec:
                   triggers on STUCK-LOOP-DETECTED, INCOMPLETE, and ERROR outcomes
                   from the base coder (in addition to the default NO-GO capability
                   failures).
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              escalationPlannerAgentRef:
+                description: |-
+                  EscalationPlannerAgentRef names an optional stronger/cloud planner Agent
+                  (e.g. Neon via cloud-proxy) invoked when a human answers a plan-approval
+                  or unsliceable Decision with "replan-escalation". Subject to the same
+                  AllowCloudPlanners and operator --allow-cloud-providers sovereignty gates.
                 properties:
                   name:
                     default: ""
@@ -2661,6 +2787,23 @@ spec:
                         type: string
                     type: object
                 type: object
+              integrateAgentRef:
+                description: |-
+                  IntegrateAgentRef optionally names the deterministic Agent used for the
+                  integrate task when a SlicePlanSpec has 2+ slices. Falls back to
+                  VerifierAgentRef, then CoderAgentRef when unset.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               intent:
                 description: |-
                   Intent is the natural-language description of what to do.
@@ -5267,6 +5410,7 @@ spec:
                     kind:
                       description: Kind selects the AgenticTask kind to emit.
                       enum:
+                      - plan
                       - issue-fix
                       - verify
                       - review
@@ -5400,6 +5544,14 @@ spec:
                             the Workload's artifact — without this the pipeline ends at a
                             reviewed-but-unopened branch (#937).
                           type: boolean
+                        ownedFiles:
+                          description: |-
+                            OwnedFiles lists the repo-relative files assigned to an issue-fix task
+                            expanded from a SlicePlanSpec, used for overlap serialization and scope
+                            checks.
+                          items:
+                            type: string
+                          type: array
                         prompt:
                           description: Prompt is the agent input. Required for freeform.
                           type: string
@@ -5552,6 +5704,25 @@ spec:
                   - payload
                   type: object
                 type: array
+              plannerAgentRef:
+                description: |-
+                  PlannerAgentRef enables the in-cluster planning stage when Pipeline is
+                  empty: the WorkloadReconciler emits a read-only AgenticTask (kind=plan)
+                  using this Agent, validates the resulting SlicePlanSpec, optionally
+                  parks a plan-approval Decision, and then expands the approved plan into
+                  single-slice or sliced execution tasks.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               plannerModel:
                 description: |-
                   PlannerModel selects the frontier model the planner should call.
@@ -5559,6 +5730,23 @@ spec:
                   this verbatim but does not consume it (planner is deferred to v0.2);
                   the value round-trips through status.plannerModel for visibility.
                 type: string
+              reconcileAgentRef:
+                description: |-
+                  ReconcileAgentRef optionally names the Agent used for the reconcile task
+                  when a SlicePlanSpec has 2+ slices. Falls back to ReviewerAgentRefs[0],
+                  then CoderAgentRef when unset.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               repo:
                 description: |-
                   Repo is the GitHub repo in "owner/name" form that Intent applies to.
@@ -5566,6 +5754,13 @@ spec:
                   generated AgenticTask in issue-batch mode. Ignored in explicit
                   Pipeline mode (each step carries its own Payload.Repo).
                 type: string
+              requirePlanApproval:
+                description: |-
+                  RequirePlanApproval pauses a planner-driven Workload in Phase=Planned
+                  with a Decision (kind=plan-approval) before fanning out coder tasks.
+                  Three-valued: nil defaults to true; explicit *false auto-dispatches once
+                  the planner emits a valid SlicePlanSpec.
+                type: boolean
               reviewerAgentRefs:
                 description: |-
                   ReviewerAgentRefs is the optional v0.2 third pipeline stage: each
@@ -5744,6 +5939,100 @@ spec:
           status:
             description: status is the planner's and scheduler's observed view.
             properties:
+              activePlan:
+                description: |-
+                  ActivePlan records the latest validated SlicePlanSpec emitted by the
+                  in-cluster planner task (or supplied via spec.approvedPlan).
+                properties:
+                  contract:
+                    description: |-
+                      Contract states pre-made design decisions and shared interfaces across
+                      slices in plain prose.
+                    minLength: 1
+                    type: string
+                  sharedIdentifiers:
+                    description: |-
+                      SharedIdentifiers pins exact whole-token symbols that cross a slice
+                      boundary so the reconcile task's PinnedCheck can verify them
+                      deterministically.
+                    items:
+                      description: |-
+                        SharedIdentifier pins one exact string that crosses a slice boundary (a
+                        metric name, config key, or CRD field). The reconcile task asserts the ID
+                        appears verbatim in the DefinedBy slice and every ReferencedBy slice; a
+                        missing pin is an authoritative drift. Part of Sliced Workloads (#1033).
+                      properties:
+                        definedBy:
+                          description: DefinedBy is the slice name that must produce
+                            the identifier.
+                          minLength: 1
+                          type: string
+                        id:
+                          description: ID is the exact string every listed slice must
+                            contain verbatim.
+                          minLength: 1
+                          type: string
+                        referencedBy:
+                          description: ReferencedBy are the slice names that must
+                            consume the identifier.
+                          items:
+                            type: string
+                          type: array
+                      required:
+                      - definedBy
+                      - id
+                      type: object
+                    type: array
+                  slices:
+                    description: |-
+                      Slices lists 1..8 work units. Each slice names the repo-relative files
+                      it owns and the concise, pre-decided instructions for its coder.
+                    items:
+                      description: PlannedSlice is one work unit within a SlicePlanSpec.
+                      properties:
+                        files:
+                          description: |-
+                            Files lists the repo-relative paths this slice owns. Must be clean
+                            relative paths without traversal or ".git" segments so a model-emitted
+                            plan cannot direct an agent outside the worktree.
+                          items:
+                            type: string
+                          minItems: 1
+                          type: array
+                        mirrorFile:
+                          description: |-
+                            MirrorFile optionally points the coder at an existing repo-relative file
+                            whose structure or tests should be mirrored.
+                          type: string
+                        name:
+                          description: |-
+                            Name identifies this slice within the plan and becomes the suffix of
+                            its emitted AgenticTask name.
+                          minLength: 1
+                          pattern: ^[a-z0-9][a-z0-9-]*$
+                          type: string
+                        requiredTest:
+                          description: |-
+                            RequiredTest names the concrete failing-without-fix test case this slice
+                            must add when changing behavior.
+                          type: string
+                        task:
+                          description: Task carries the concise, pre-decided implementation
+                            instructions.
+                          minLength: 1
+                          type: string
+                      required:
+                      - files
+                      - name
+                      - task
+                      type: object
+                    maxItems: 8
+                    minItems: 1
+                    type: array
+                required:
+                - contract
+                - slices
+                type: object
               conditions:
                 description: 'Conditions track standard signals: Planned, Dispatched,
                   Completed.'
@@ -5834,6 +6123,12 @@ spec:
                   branch didn't pass the checks."
                 format: int32
                 type: integer
+              pendingDecisions:
+                description: |-
+                  PendingDecisions counts open (Phase=Pending) Decision CRs owned by this
+                  Workload.
+                format: int32
+                type: integer
               phase:
                 description: Phase is the lifecycle state.
                 enum:
@@ -5847,6 +6142,11 @@ spec:
                 description: |-
                   PlannerModel records which frontier model the planner actually used
                   for this workload. Set after the planner runs.
+                type: string
+              pullRequestURL:
+                description: |-
+                  PullRequestURL records the GitHub pull request URL opened by a terminal
+                  review or coder task, when present in task result extras.
                 type: string
               reviewIterations:
                 description: |-
