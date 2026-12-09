@@ -93,9 +93,10 @@ func (v *AgentValidator) ValidateDelete(_ context.Context, _ *meithealv1alpha1.A
 func (v *AgentValidator) validate(agent *meithealv1alpha1.Agent) error {
 	specPath := field.NewPath("spec")
 
-	errs := make(field.ErrorList, 0, len(agent.Spec.Tools)+2)
+	errs := make(field.ErrorList, 0, len(agent.Spec.Tools)+3)
 	errs = append(errs, validateAgentToolNames(agent, specPath.Child("tools"))...)
 	errs = append(errs, validateAgentPromptShape(agent, specPath)...)
+	errs = append(errs, validateAgentRuntime(agent, specPath)...)
 
 	if len(errs) == 0 {
 		return nil
@@ -178,6 +179,33 @@ func validateAgentPromptShape(agent *meithealv1alpha1.Agent, specPath *field.Pat
 		errs = append(errs, field.Required(
 			specPath.Child("systemPrompt"),
 			"LLM-driven Agent ("+because+") requires a non-empty systemPrompt"))
+	}
+	return errs
+}
+
+// validateAgentRuntime enforces consistency between spec.runtime and
+// spec.openCode: opencode-serve requires an LLM-backed Agent and a non-blank
+// openCode.agentProfile.
+func validateAgentRuntime(agent *meithealv1alpha1.Agent, specPath *field.Path) field.ErrorList {
+	if agent.Spec.Runtime != meithealv1alpha1.ExecutorRuntimeOpenCodeServe {
+		return nil
+	}
+	var errs field.ErrorList
+	if isDeterministicAgent(agent) {
+		errs = append(errs, field.Invalid(
+			specPath.Child("runtime"), agent.Spec.Runtime,
+			"opencode-serve runtime requires an LLM-backed Agent (set inferenceServiceRef or a non-local provider)"))
+	}
+	if agent.Spec.OpenCode == nil {
+		errs = append(errs, field.Required(
+			specPath.Child("openCode"),
+			"openCode configuration is required when runtime is opencode-serve"))
+		return errs
+	}
+	if strings.TrimSpace(agent.Spec.OpenCode.AgentProfile) == "" {
+		errs = append(errs, field.Required(
+			specPath.Child("openCode", "agentProfile"),
+			"agentProfile must not be blank when runtime is opencode-serve"))
 	}
 	return errs
 }

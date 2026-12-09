@@ -118,6 +118,60 @@ type ProviderConfig struct {
 	APIKeySecretRef *corev1.SecretKeySelector `json:"apiKeySecretRef,omitempty"`
 }
 
+// ExecutorRuntime selects which loop implementation runs LLM-driven tasks for
+// an Agent. Default "native" runs Meitheal's built-in Go function-calling loop;
+// "opencode-serve" drives a per-task loopback `opencode serve` process over
+// its HTTP/SSE API with deny-by-default permissions and Decision-backed form
+// relays.
+// +kubebuilder:validation:Enum=native;opencode-serve
+type ExecutorRuntime string
+
+const (
+	// ExecutorRuntimeNative (default) runs Meitheal's built-in Go tool loop.
+	ExecutorRuntimeNative ExecutorRuntime = "native"
+	// ExecutorRuntimeOpenCodeServe drives a per-task `opencode serve` HTTP/SSE
+	// process confined to the task workspace and pointed at the Agent's
+	// resolved model endpoint.
+	ExecutorRuntimeOpenCodeServe ExecutorRuntime = "opencode-serve"
+)
+
+// OpenCodeSpec configures the direct `opencode serve` runtime when
+// Agent.spec.runtime is "opencode-serve".
+type OpenCodeSpec struct {
+	// AgentProfile selects the OpenCode agent mode sent to
+	// POST /api/session/{id}/agent (e.g. "plan", "build", or a read-only
+	// "review" profile).
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	AgentProfile string `json:"agentProfile"`
+
+	// BinaryPath overrides the `opencode` executable path in InProcess mode.
+	// Defaults to looking up "opencode" on PATH.
+	// +optional
+	BinaryPath string `json:"binaryPath,omitempty"`
+
+	// ExpectedVersion pins the opencode CLI version substring expected from
+	// `opencode --version` (fails preflight on mismatch because the 2.x HTTP
+	// API is still evolving). Empty disables the version check.
+	// +optional
+	ExpectedVersion string `json:"expectedVersion,omitempty"`
+
+	// PermissionPolicy governs how permission requests from `opencode serve`
+	// are answered. "deny-unlisted" (default) approves only workspace-confined
+	// tools permitted by Agent.spec.tools and rejects everything else; "ask"
+	// parks a Decision CR for every permission prompt. Blanket wildcard allow
+	// is never permitted.
+	// +kubebuilder:validation:Enum=deny-unlisted;ask
+	// +kubebuilder:default=deny-unlisted
+	// +optional
+	PermissionPolicy string `json:"permissionPolicy,omitempty"`
+
+	// ModelAlias overrides the model ID sent to POST /api/session/{id}/model.
+	// Defaults to the Agent's resolved provider/InferenceService model name.
+	// +optional
+	ModelAlias string `json:"modelAlias,omitempty"`
+}
+
 // ExecutionMode selects where the agent loop + workspace + toolchain run.
 // +kubebuilder:validation:Enum=InProcess;Job
 type ExecutionMode string
@@ -211,6 +265,18 @@ type AgentSpec struct {
 	// Execution selects where the agent loop runs. Omitted = InProcess.
 	// +optional
 	Execution *ExecutionSpec `json:"execution,omitempty"`
+
+	// Runtime selects which agent loop runs LLM-driven tasks. Defaults to
+	// "native" (Meitheal's Go loop). Set "opencode-serve" to drive a per-task
+	// `opencode serve` process directly over HTTP/SSE.
+	// +kubebuilder:default=native
+	// +optional
+	Runtime ExecutorRuntime `json:"runtime,omitempty"`
+
+	// OpenCode configures the direct `opencode serve` driver when Runtime is
+	// "opencode-serve". Ignored when Runtime is "native" or unset.
+	// +optional
+	OpenCode *OpenCodeSpec `json:"openCode,omitempty"`
 
 	// Model is a free-form identifier for the model this Agent expects
 	// the referenced InferenceService to serve. Cosmetic in v0.1 (the
