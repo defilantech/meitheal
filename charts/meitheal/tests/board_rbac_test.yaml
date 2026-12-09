@@ -11,6 +11,22 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: renders cleanly without nil-pointer when board is absent (helm upgrade --reuse-values from pre-board releases)
+    set:
+      board: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders turnstream-networkpolicy cleanly when board.turnStream is absent (helm upgrade --reuse-values from 0.1.3)
+    template: templates/turnstream-networkpolicy.yaml
+    set:
+      board.enabled: true
+      board.turnStream: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: board Role is namespace-scoped, grants zero Secrets access, and limits mutations to workloads/decisions/initiatives
     template: templates/board-rbac.yaml
     set:
