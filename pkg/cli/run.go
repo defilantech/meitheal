@@ -29,6 +29,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
@@ -558,13 +559,27 @@ func checkStallFactor(f float64) error {
 // newDecisionsCommand lists and answers parked decisions.
 func newDecisionsCommand() *cobra.Command {
 	dir := defaultDecisionsDir
+	cluster := false
+	namespace := defaultDecisionNamespace
 	cmd := &cobra.Command{
 		Use:   "decisions",
-		Short: "List and answer decisions the run loop parked",
+		Short: "List and answer decisions parked by the run loop or cluster",
 		// Without this a stray argument is silently ignored and the full
 		// queue is listed, which reads as "nothing matched".
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cluster {
+				c, err := newDecisionKubeClient()
+				if err != nil {
+					return err
+				}
+				ds, err := ListClusterDecisions(cmd.Context(), c, namespace)
+				if err != nil {
+					return err
+				}
+				renderClusterDecisions(cmd.OutOrStdout(), ds)
+				return nil
+			}
 			// A missing default directory means nothing has parked yet,
 			// which is the normal state and not worth an error. A missing
 			// directory the human typed is a typo, and answering a typo with
@@ -590,12 +605,35 @@ func newDecisionsCommand() *cobra.Command {
 		},
 	}
 	cmd.PersistentFlags().StringVar(&dir, "decisions-dir", defaultDecisionsDir, "Where parked decisions live")
+	cmd.PersistentFlags().BoolVarP(&cluster, "cluster", "c", false,
+		"Read and answer Decision CRs in Kubernetes instead of local files")
+	cmd.PersistentFlags().StringVarP(&namespace, "namespace", "n", defaultDecisionNamespace,
+		"Kubernetes namespace for --cluster decisions")
 
+	note := ""
 	answer := &cobra.Command{
-		Use:   "answer ISSUE KIND ANSWER",
+		Use:   "answer ISSUE KIND ANSWER | --cluster NAME ANSWER",
 		Short: "Answer one parked decision",
-		Args:  cobra.ExactArgs(3),
+		Args: func(_ *cobra.Command, args []string) error {
+			if cluster {
+				return cobra.ExactArgs(2)(nil, args)
+			}
+			return cobra.ExactArgs(3)(nil, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cluster {
+				c, err := newDecisionKubeClient()
+				if err != nil {
+					return err
+				}
+				if err := AnswerClusterDecision(
+					cmd.Context(), c, namespace, args[0], args[1], note, currentOperatorIdentity(), time.Now(),
+				); err != nil {
+					return err
+				}
+				fprintf(cmd.OutOrStdout(), "answered %s/%s: %s\n", namespace, args[0], strings.TrimSpace(args[1]))
+				return nil
+			}
 			// ParseInt, not Sscanf: Sscanf("1602x", "%d") succeeds with 1602
 			// and no error, so a typo would silently answer a decision the
 			// human did not name.
@@ -612,6 +650,7 @@ func newDecisionsCommand() *cobra.Command {
 			return nil
 		},
 	}
+	answer.Flags().StringVar(&note, "note", "", "Optional human guidance attached to a --cluster decision resolution")
 	cmd.AddCommand(answer)
 	return cmd
 }

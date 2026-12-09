@@ -3,6 +3,7 @@ templates:
   - templates/crds/agentictasks.yaml
   - templates/crds/agentreleases.yaml
   - templates/crds/agents.yaml
+  - templates/crds/decisions.yaml
   - templates/crds/fleetnodes.yaml
   - templates/crds/modelprofiles.yaml
   - templates/crds/workloads.yaml
