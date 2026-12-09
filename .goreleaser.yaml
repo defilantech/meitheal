@@ -108,6 +108,31 @@ builds:
             - MACHOPLIST=./bin/machoplist
           output: true
 
+  - id: meitheal-board
+    main: ./cmd/meitheal-board
+    binary: meitheal-board
+
+    ldflags:
+      - -s -w
+
+    goos:
+      - linux
+      - darwin
+
+    goarch:
+      - amd64
+      - arm64
+
+    env:
+      - CGO_ENABLED=0
+
+    hooks:
+      post:
+        - cmd: ./hack/macos-sign.sh {{ .Os }} {{ .Path }} {{ .Version }} dev.meitheal.board
+          env:
+            - MACHOPLIST=./bin/machoplist
+          output: true
+
 archives:
   - id: meitheal-cli
     ids:
@@ -145,6 +170,17 @@ archives:
       - README.md
       - deployment/macos/*.plist
       - deployment/linux/*
+
+  - id: meitheal-board
+    ids:
+      - meitheal-board
+
+    name_template: "{{ .ProjectName }}-board_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+    files:
+      - LICENSE
+      - third_party_licenses/**
+      - README.md
 
 checksum:
   name_template: "checksums.txt"
@@ -192,6 +228,27 @@ dockers_v2:
     labels:
       org.opencontainers.image.created: "{{ .Date }}"
       org.opencontainers.image.title: "meitheal-agent"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.source: "{{ .GitURL }}"
+
+  - id: board
+    ids:
+      - meitheal-board
+    images:
+      - "ghcr.io/defilantech/meitheal-board"
+    tags:
+      - "{{ .Version }}"
+    dockerfile: Dockerfile.board.goreleaser
+    extra_files:
+      - LICENSE
+      - third_party_licenses
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.title: "meitheal-board"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.source: "{{ .GitURL }}"

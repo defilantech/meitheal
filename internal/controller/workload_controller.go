@@ -151,6 +151,7 @@ const conditionTypeCrossStageContradiction = "CrossStageContradiction"
 // +kubebuilder:rbac:groups=meitheal.dev,resources=workloads/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=workloads/finalizers,verbs=update
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agentictasks,verbs=create;get;list;watch
+// +kubebuilder:rbac:groups=meitheal.dev,resources=agentictasks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=decisions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=meitheal.dev,resources=decisions/status,verbs=get;update;patch
@@ -182,6 +183,10 @@ func (r *WorkloadReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	children, err := r.listChildren(ctx, &workload)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list children: %w", err)
+	}
+
+	if isCancelRequested(&workload) {
+		return r.reconcileCancelledWorkload(ctx, &workload, children)
 	}
 
 	// Planner-driven Workloads (no explicit Pipeline, PlannerAgentRef set) run

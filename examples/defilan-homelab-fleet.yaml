@@ -1,0 +1,173 @@
+# Defilan Technologies Home-Lab Agent Fleet
+#
+# Maps Meitheal Agent roles onto LLMKube-orchestrated local hardware plus an
+# optional cloud-proxy Neon planner behind AllowCloudPlanners (default false):
+#   - 3x GB10 Ring:       DeepSeek V4.1 Flash 1017 (local planner + primary coder)
+#   - Strix Halo:         Qwen 3.8 Flash Next      (escalation coder + primary reviewer)
+#   - Existing Gateway:   Gemini 4 Neon            (optional escalation planner)
+#   - Deterministic Gate: Verifier                 (Go / Rust + mutants.sh cpu Jobs)
+#
+# Adjust `inferenceServiceRef.name`, `providerConfig.baseURL`, and `namespace`
+# to match your cluster's LLMKube InferenceServices before applying:
+#
+#   kubectl apply -f examples/defilan-homelab-fleet.yaml
+#   kubectl apply -f examples/repositoryboards-defilan.yaml
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: Agent
+metadata:
+  name: planner-deepseek-ring
+  namespace: meitheal-system
+  labels:
+    app.kubernetes.io/part-of: meitheal
+    meitheal.dev/role: planner
+    meitheal.dev/hardware: gb10-ring
+spec:
+  role: planner
+  provider: local
+  model: deepseek-v4.1-flash-1017
+  inferenceServiceRef:
+    name: deepseek-v41-flash-ring
+  runtime: native
+  temperature: "0.3"
+  maxTurns: 30
+  maxRetries: 3
+  requestTimeoutSeconds: 900
+  tools:
+    - read_file
+    - grep
+    - glob
+    - git_log
+    - submit_result
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: Agent
+metadata:
+  name: planner-neon
+  namespace: meitheal-system
+  labels:
+    app.kubernetes.io/part-of: meitheal
+    meitheal.dev/role: planner
+    meitheal.dev/provider: cloud-proxy
+spec:
+  role: planner
+  provider: cloud-proxy
+  providerConfig:
+    # Point at your existing OpenAI-compatible gateway / model-router.
+    baseURL: http://model-router.default.svc:8080/v1
+    model: gemini-4-neon
+    apiKeySecretRef:
+      name: gateway-api-key
+      key: api-key
+  # Swap to `runtime: opencode-serve` with `openCode.agentProfile: plan` if you
+  # prefer driving OpenCode 2.3.x directly on the worker host.
+  runtime: native
+  temperature: "0.3"
+  maxTurns: 30
+  maxRetries: 3
+  requestTimeoutSeconds: 900
+  tools:
+    - read_file
+    - grep
+    - glob
+    - git_log
+    - submit_result
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: Agent
+metadata:
+  name: coder-deepseek-ring
+  namespace: meitheal-system
+  labels:
+    app.kubernetes.io/part-of: meitheal
+    meitheal.dev/role: coder
+    meitheal.dev/hardware: gb10-ring
+spec:
+  role: coder
+  provider: local
+  model: deepseek-v4.1-flash-1017
+  inferenceServiceRef:
+    name: deepseek-v41-flash-ring
+  # To drive OpenCode directly instead of Meitheal's native Go loop:
+  #   runtime: opencode-serve
+  #   openCode:
+  #     agentProfile: build
+  #     expectedVersion: "2.3."
+  #     permissionPolicy: deny-unlisted
+  runtime: native
+  temperature: "0.2"
+  maxTurns: 80
+  maxRetries: 3
+  requestTimeoutSeconds: 3600
+  stuckLoopDetection:
+    repeatedToolThreshold: 5
+    editFreeTurnsLimit: 15
+    contextSoftCap: 90000
+    contextHardCap: 140000
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: Agent
+metadata:
+  name: coder-qwen38fn
+  namespace: meitheal-system
+  labels:
+    app.kubernetes.io/part-of: meitheal
+    meitheal.dev/role: coder
+    meitheal.dev/hardware: strix-halo
+spec:
+  role: coder
+  provider: local
+  model: qwen3.8-flash-next
+  inferenceServiceRef:
+    name: qwen38-flash-next
+  runtime: native
+  temperature: "0.2"
+  maxTurns: 80
+  maxRetries: 3
+  requestTimeoutSeconds: 3600
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: Agent
+metadata:
+  name: reviewer-qwen38fn
+  namespace: meitheal-system
+  labels:
+    app.kubernetes.io/part-of: meitheal
+    meitheal.dev/role: reviewer
+    meitheal.dev/hardware: strix-halo
+spec:
+  role: reviewer
+  provider: local
+  model: qwen3.8-flash-next
+  inferenceServiceRef:
+    name: qwen38-flash-next
+  runtime: native
+  temperature: "0.1"
+  maxTurns: 30
+  maxRetries: 3
+  requestTimeoutSeconds: 1800
+  tools:
+    - read_file
+    - grep
+    - glob
+    - git_diff
+    - git_log
+    - submit_result
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: Agent
+metadata:
+  name: verifier-gate
+  namespace: meitheal-system
+  labels:
+    app.kubernetes.io/part-of: meitheal
+    meitheal.dev/role: verifier
+spec:
+  role: verifier
+  tools:
+    - run_gate_job
+  requiredCapability:
+    roles:
+      - verifier
+  maxRetries: 3
+  requestTimeoutSeconds: 3900

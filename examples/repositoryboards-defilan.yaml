@@ -1,5 +1,7 @@
 # Example RepositoryBoard manifests for Defilan Technologies repositories.
-# Apply with: kubectl apply -f examples/repositoryboards-defilan.yaml
+# Apply alongside examples/defilan-homelab-fleet.yaml:
+#   kubectl apply -f examples/defilan-homelab-fleet.yaml
+#   kubectl apply -f examples/repositoryboards-defilan.yaml
 ---
 apiVersion: meitheal.dev/v1alpha1
 kind: RepositoryBoard
@@ -24,7 +26,7 @@ spec:
     escalationCoderAgentRef:
       name: coder-qwen38fn
     verifierAgentRef:
-      name: verifier-go
+      name: verifier-gate
     reviewerAgentRefs:
       - name: reviewer-qwen38fn
     requirePlanApproval: true
@@ -56,8 +58,10 @@ spec:
     allowCloudPlanners: false
     coderAgentRef:
       name: coder-deepseek-ring
+    escalationCoderAgentRef:
+      name: coder-qwen38fn
     verifierAgentRef:
-      name: verifier-rust
+      name: verifier-gate
     reviewerAgentRefs:
       - name: reviewer-qwen38fn
     requirePlanApproval: true
@@ -85,8 +89,41 @@ spec:
     allowCloudPlanners: false
     coderAgentRef:
       name: coder-deepseek-ring
+    escalationCoderAgentRef:
+      name: coder-qwen38fn
     verifierAgentRef:
-      name: verifier-go
+      name: verifier-gate
+    reviewerAgentRefs:
+      - name: reviewer-qwen38fn
+    requirePlanApproval: true
+  sync:
+    pollInterval: 60s
+    excludeLabels: ["wontfix"]
+---
+apiVersion: meitheal.dev/v1alpha1
+kind: RepositoryBoard
+metadata:
+  name: metal-virtio
+  namespace: meitheal-system
+spec:
+  repo: defilantech/metal-virtio
+  defaultBranch: main
+  gitHubAuthSecretRef:
+    name: meitheal-github-app
+  gateProfile:
+    language: go
+  defaults:
+    plannerAgentRef:
+      name: planner-deepseek-ring
+    escalationPlannerAgentRef:
+      name: planner-neon
+    allowCloudPlanners: false
+    coderAgentRef:
+      name: coder-deepseek-ring
+    escalationCoderAgentRef:
+      name: coder-qwen38fn
+    verifierAgentRef:
+      name: verifier-gate
     reviewerAgentRefs:
       - name: reviewer-qwen38fn
     requirePlanApproval: true
