@@ -329,3 +329,37 @@ func TestOpenPullRequest_UsesStructuredPlanPRBodyWhenActivePlanPresent(t *testin
 		}
 	}
 }
+
+func TestVerifyClaimOwnership_AbortsWhenTaskCancelledTerminal(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := meithealv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+
+	claimedAt := metav1.NewTime(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC))
+	claimedTask := &meithealv1alpha1.AgenticTask{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "task-cancel-fence",
+			Namespace: "meitheal-system",
+			UID:       types.UID("uid-cancel-1"),
+		},
+		Status: meithealv1alpha1.AgenticTaskStatus{
+			Attempt:      1,
+			Phase:        meithealv1alpha1.AgenticTaskPhaseRunning,
+			AssignedNode: "gb10-ring",
+			ClaimedAt:    &claimedAt,
+		},
+	}
+
+	// Operator cancelled the Workload -> live task marked Failed on same node/attempt.
+	liveTask := claimedTask.DeepCopy()
+	liveTask.Status.Phase = meithealv1alpha1.AgenticTaskPhaseFailed
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(liveTask).Build()
+	executor := &NativeAgentLoopExecutor{Client: k8sClient}
+
+	if err := executor.verifyClaimOwnership(ctx, claimedTask); !errors.Is(err, ErrClaimLost) {
+		t.Fatalf("expected ErrClaimLost when live task is terminal Failed, got %v", err)
+	}
+}

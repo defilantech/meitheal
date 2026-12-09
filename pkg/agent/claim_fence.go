@@ -57,6 +57,10 @@ func (e *NativeAgentLoopExecutor) verifyClaimOwnership(
 		}
 		return fmt.Errorf("verify claim ownership for %s: %w", key, err)
 	}
+	if fresh.Status.Phase == meithealv1alpha1.AgenticTaskPhaseFailed ||
+		fresh.Status.Phase == meithealv1alpha1.AgenticTaskPhaseSucceeded {
+		return fmt.Errorf("%w: task %s is already terminal (%s)", ErrClaimLost, key, fresh.Status.Phase)
+	}
 	owned := fresh.UID == claimed.UID &&
 		fresh.Status.Attempt == claimed.Status.Attempt &&
 		fresh.Status.AssignedNode == claimed.Status.AssignedNode &&

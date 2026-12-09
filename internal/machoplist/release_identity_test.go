@@ -46,7 +46,8 @@ type releaseIdentity struct {
 }
 
 var darwinReleaseBuilds = map[string]releaseIdentity{
-	"meitheal-cli": {identifier: "dev.meitheal.cli"},
+	"meitheal-cli":   {identifier: "dev.meitheal.cli"},
+	"meitheal-board": {identifier: "dev.meitheal.board"},
 	"meitheal-agent": {
 		identifier: "dev.meitheal.agent",
 		template:   "deployment/macos/meitheal-agent.Info.plist.tmpl",

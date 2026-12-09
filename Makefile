@@ -1,6 +1,7 @@
 # Image URLs to use for the building/pushing image targets
 MEITHEAL_OPERATOR_IMG ?= ghcr.io/defilantech/meitheal-operator:dev
 MEITHEAL_AGENT_IMG ?= ghcr.io/defilantech/meitheal-agent:dev
+MEITHEAL_BOARD_IMG ?= ghcr.io/defilantech/meitheal-board:dev
 # Coder-Job image: the meitheal-agent binary plus go/make/git/helm/
 # golangci-lint/controller-gen on a golang base pinned to go.mod's version,
 # so the in-Job coder and the in-cluster agent's fast gate can run
@@ -164,7 +165,7 @@ cross-build: ## Compile every binary for every OS and arch the release ships (no
 # dependency bump. .goreleaser.yaml ships it in each archive and image.
 THIRD_PARTY_LICENSES_DIR ?= third_party_licenses
 # The binaries .goreleaser.yaml builds; one tree covers their union.
-THIRD_PARTY_LICENSES_PKGS ?= ./cmd/meitheal ./cmd/meitheal-operator ./cmd/meitheal-agent
+THIRD_PARTY_LICENSES_PKGS ?= ./cmd/meitheal ./cmd/meitheal-operator ./cmd/meitheal-agent ./cmd/meitheal-board
 # The windows cli links a module the linux and darwin builds do not (cobra's
 # mousetrap), so every shipped GOOS gets a pass and the trees are merged.
 THIRD_PARTY_LICENSES_GOOS ?= linux darwin windows
@@ -189,7 +190,7 @@ third-party-licenses: go-licenses ## Generate the third-party license tree the r
 # Built per-arch via goreleaser at release time; these targets exist for
 # local development against a kind cluster and for the e2e workflow.
 .PHONY: docker-build
-docker-build: docker-build-operator docker-build-agent ## Build the operator and agent images.
+docker-build: docker-build-operator docker-build-agent docker-build-board ## Build the operator, agent, and board images.
 
 .PHONY: docker-build-operator
 docker-build-operator: ## Build docker image for the meitheal-operator.
@@ -198,6 +199,10 @@ docker-build-operator: ## Build docker image for the meitheal-operator.
 .PHONY: docker-build-agent
 docker-build-agent: ## Build docker image for the meitheal-agent.
 	$(CONTAINER_TOOL) build -f Dockerfile.agent -t ${MEITHEAL_AGENT_IMG} .
+
+.PHONY: docker-build-board
+docker-build-board: ## Build docker image for meitheal-board (Command Center).
+	$(CONTAINER_TOOL) build -f Dockerfile.board -t ${MEITHEAL_BOARD_IMG} .
 
 .PHONY: docker-build-agent-coder
 docker-build-agent-coder: ## Build the coder-Job image (meitheal-agent + go/make/git/helm/golangci-lint/controller-gen).
@@ -210,6 +215,10 @@ docker-push-operator: ## Push the meitheal-operator image.
 .PHONY: docker-push-agent
 docker-push-agent: ## Push the meitheal-agent image.
 	$(CONTAINER_TOOL) push ${MEITHEAL_AGENT_IMG}
+
+.PHONY: docker-push-board
+docker-push-board: ## Push the meitheal-board image.
+	$(CONTAINER_TOOL) push ${MEITHEAL_BOARD_IMG}
 
 .PHONY: docker-push-agent-coder
 docker-push-agent-coder: ## Push the coder-Job image.
