@@ -10,6 +10,13 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: renders cleanly without nil-pointer when board is absent (helm upgrade --reuse-values from pre-board releases)
+    set:
+      board: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: board Role is namespace-scoped, grants zero Secrets access, and limits mutations to workloads/decisions
     template: templates/board-rbac.yaml
     set:
