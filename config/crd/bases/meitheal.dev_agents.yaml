@@ -665,6 +665,10 @@ spec:
                 - verifier
                 - reviewer
                 - planner
+                - product-manager
+                - researcher
+                - qa
+                - release-steward
                 type: string
               runtime:
                 default: native

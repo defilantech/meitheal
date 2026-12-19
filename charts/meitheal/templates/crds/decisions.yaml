@@ -75,6 +75,21 @@ spec:
                   Evidence holds structured key-value context (such as form schema JSON,
                   gate failures, diff links, or unsliceable premise details).
                 type: object
+              initiativeRef:
+                description: InitiativeRef optionally names the owning Initiative
+                  in the same namespace.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               issue:
                 description: Issue is the GitHub issue number associated with this
                   decision.
@@ -93,6 +108,10 @@ spec:
                 - needs-split
                 - adjudicate
                 - escalate
+                - product-decision
+                - prd-approval
+                - qa-waiver
+                - release-approval
                 type: string
               options:
                 description: |-

@@ -26,10 +26,9 @@ import (
 )
 
 // DecisionKind classifies why a pipeline paused for human input and determines
-// what resolution options apply. It covers both the existing run-loop park
-// kinds (escalate, adjudicate, needs-decision, needs-split) and the in-cluster
-// Command Center kinds (plan-approval, unsliceable, opencode-form).
-// +kubebuilder:validation:Enum=plan-approval;unsliceable;opencode-form;needs-decision;needs-split;adjudicate;escalate
+// what resolution options apply. It covers run-loop park kinds, Command Center
+// Workload kinds, and Initiative/org-level product & QA gates.
+// +kubebuilder:validation:Enum=plan-approval;unsliceable;opencode-form;needs-decision;needs-split;adjudicate;escalate;product-decision;prd-approval;qa-waiver;release-approval
 type DecisionKind string
 
 const (
@@ -60,6 +59,22 @@ const (
 	// DecisionKindEscalate signals a stalled or repeatedly failing run that
 	// needs escalation or manual intervention.
 	DecisionKindEscalate DecisionKind = "escalate"
+
+	// DecisionKindProductDecision parks a product ambiguity raised by a PM
+	// agent before slicing stories for an Initiative.
+	DecisionKindProductDecision DecisionKind = "product-decision"
+
+	// DecisionKindPRDApproval pauses an Initiative so a human can approve or
+	// revise the PM-authored PRD and story breakdown before execution.
+	DecisionKindPRDApproval DecisionKind = "prd-approval"
+
+	// DecisionKindQAWaiver surfaces a failed behavioral QA check so a human
+	// can request a fix story or explicitly waive the finding.
+	DecisionKindQAWaiver DecisionKind = "qa-waiver"
+
+	// DecisionKindReleaseApproval queues a QA-verified Initiative for final
+	// human release or merge sign-off.
+	DecisionKindReleaseApproval DecisionKind = "release-approval"
 )
 
 // DecisionPhase tracks a Decision from parking through human answer and
@@ -94,6 +109,10 @@ var ErrDecisionAnswerNotOffered = errors.New("answer not offered")
 
 // DecisionSpec describes one parked human judgment call.
 type DecisionSpec struct {
+	// InitiativeRef optionally names the owning Initiative in the same namespace.
+	// +optional
+	InitiativeRef *corev1.LocalObjectReference `json:"initiativeRef,omitempty"`
+
 	// WorkloadRef optionally names the owning Workload in the same namespace.
 	// +optional
 	WorkloadRef *corev1.LocalObjectReference `json:"workloadRef,omitempty"`

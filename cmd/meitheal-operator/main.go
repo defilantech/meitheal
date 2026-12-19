@@ -204,6 +204,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := (&meithealcontroller.InitiativeReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Initiative")
+		os.Exit(1)
+	}
+
 	if serveWebhooks {
 		if err := meithealwebhook.SetupAgentWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Agent")
