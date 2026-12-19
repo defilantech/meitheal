@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.4](https://github.com/defilantech/meitheal/compare/v0.1.3...v0.1.4) (2026-12-19)
+
+
+### Features
+
+* autonomous org Initiative controller, hardened sandboxing, and read-only live agent stream ([#80](https://github.com/defilantech/meitheal/issues/80)) ([1b10cda](https://github.com/defilantech/meitheal/commit/1b10cda0f9c86727dfcadbce9d94b0ab73c2e25d))
+
+
+### Bug Fixes
+
+* **chart:** guard nil .Values.board and .Values.sandbox on helm upgrade --reuse-values ([#77](https://github.com/defilantech/meitheal/issues/77)) ([5f22a1f](https://github.com/defilantech/meitheal/commit/5f22a1f5074f2750f36752f2f44ecdf5efcbfda8))
+
 ## [0.1.3](https://github.com/defilantech/meitheal/compare/v0.1.2...v0.1.3) (2026-12-09)
 
 
