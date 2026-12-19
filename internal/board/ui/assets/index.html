@@ -74,10 +74,16 @@
     </div>
     <div id="activity-pulse" class="activity-pulse-bar hidden"></div>
     <div class="activity-toolbar">
-      <div id="activity-filters" class="activity-filter-group">
-        <button type="button" class="tab-btn active" data-filter="all">All</button>
-        <button type="button" class="tab-btn" data-filter="tools">Tools Only</button>
-        <button type="button" class="tab-btn" data-filter="errors">Errors</button>
+      <div class="activity-toolbar-left">
+        <div id="activity-view-toggle" class="view-segmented" role="group" aria-label="Activity view mode">
+          <button type="button" class="seg-btn active" data-view="stream" title="Continuous OpenCode/AGY-style live stream">Stream</button>
+          <button type="button" class="seg-btn" data-view="turns" title="Grouped turn-by-turn collapsible cards">Turns</button>
+        </div>
+        <div id="activity-filters" class="activity-filter-group">
+          <button type="button" class="tab-btn active" data-filter="all">All</button>
+          <button type="button" class="tab-btn" data-filter="tools">Tools</button>
+          <button type="button" class="tab-btn" data-filter="errors">Errors</button>
+        </div>
       </div>
       <label class="activity-autoscroll">
         <input id="activity-autoscroll" type="checkbox" checked />

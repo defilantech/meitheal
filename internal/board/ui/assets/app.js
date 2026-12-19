@@ -18,6 +18,16 @@
     "QAValidating",
   ]);
 
+  function loadSavedActivityView() {
+    try {
+      const saved = window.localStorage.getItem("meitheal.activityViewMode");
+      if (saved === "stream" || saved === "turns") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "stream";
+  }
+
   const state = {
     snapshot: null,
     activeBoard: "",
@@ -34,7 +44,9 @@
     activityTurns: [],
     activityMeta: null,
     activityDone: null,
+    activityProgressText: "",
     activityFilter: "all",
+    activityView: loadSavedActivityView(),
     activityAutoScroll: true,
   };
 
@@ -70,6 +82,7 @@
     activityModePill: document.getElementById("activity-mode-pill"),
     activityMeta: document.getElementById("activity-meta"),
     activityPulse: document.getElementById("activity-pulse"),
+    activityViewToggle: document.getElementById("activity-view-toggle"),
     activityFilters: document.getElementById("activity-filters"),
     activityAutoScroll: document.getElementById("activity-autoscroll"),
     activityFeed: document.getElementById("activity-feed"),
@@ -1253,8 +1266,10 @@
     state.activityTurns = [];
     state.activityMeta = null;
     state.activityDone = null;
+    state.activityProgressText = "";
     state.activityAutoScroll = true;
     if (els.activityAutoScroll) els.activityAutoScroll.checked = true;
+    syncActivityViewButtons();
 
     els.activityTitle.textContent = shortTaskLabel(taskName);
     els.activityTitle.title = taskName;
@@ -1308,7 +1323,10 @@
         if (p.tokens) bits.push(p.tokens + " tok");
         if (p.lastTool) bits.push("last tool: " + p.lastTool);
         if (p.phase) bits.push(p.phase);
-        setActivityPulseText("Decoding… " + (bits.join(" · ") || "active"), true);
+        const txt = "Decoding… " + (bits.join(" · ") || "active");
+        state.activityProgressText = txt;
+        setActivityPulseText(txt, true);
+        updateStreamLiveFooter();
       } catch {
         // ignore
       }
@@ -1319,7 +1337,9 @@
         const turnEv = JSON.parse(ev.data);
         state.activityTurns.push(turnEv);
         if (state.activityMeta && state.activityMeta.mode === "live") {
-          setActivityPulseText("Completed Turn " + turnEv.turn + " · streaming live…", true);
+          const txt = "Completed Turn " + turnEv.turn + " · streaming live…";
+          state.activityProgressText = txt;
+          setActivityPulseText(txt, true);
         }
         renderActivityFeed();
       } catch {
@@ -1404,9 +1424,66 @@
     return true;
   }
 
+  function syncActivityViewButtons() {
+    if (!els.activityViewToggle) return;
+    for (const b of els.activityViewToggle.querySelectorAll("button[data-view]")) {
+      b.classList.toggle("active", b.dataset.view === state.activityView);
+    }
+  }
+
+  function updateStreamLiveFooter() {
+    const footerText = document.getElementById("stream-live-footer-text");
+    if (footerText && state.activityProgressText) {
+      footerText.textContent = state.activityProgressText;
+    }
+  }
+
+  function parseToolOutput(raw) {
+    if (!raw) return { text: "", exitCode: null };
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && ("stdout" in obj || "stderr" in obj || "exit_code" in obj)) {
+        const parts = [];
+        if (obj.stdout && String(obj.stdout).trim()) parts.push(String(obj.stdout).trimEnd());
+        if (obj.stderr && String(obj.stderr).trim()) parts.push(String(obj.stderr).trimEnd());
+        return {
+          text: parts.join("\n"),
+          exitCode: typeof obj.exit_code === "number" ? obj.exit_code : null,
+        };
+      }
+    } catch {
+      // plain text tool output
+    }
+    return { text: raw, exitCode: null };
+  }
+
+  function toolVerbMeta(fnName) {
+    const n = (fnName || "").toLowerCase();
+    if (n === "bash" || n === "run_command" || n === "exec") return { label: "RUN", cls: "stream-verb-run" };
+    if (n === "write_file" || n === "str_replace" || n === "edit_file" || n === "apply_patch") {
+      return { label: "EDIT", cls: "stream-verb-edit" };
+    }
+    if (n === "grep" || n === "grep_search" || n === "search") return { label: "SEARCH", cls: "stream-verb-search" };
+    if (n === "read_file" || n === "list_dir" || n === "fetch_issue") return { label: "READ", cls: "stream-verb-read" };
+    if (n === "submit_result") return { label: "SUBMIT", cls: "stream-verb-submit" };
+    return { label: fnName.toUpperCase().slice(0, 10) || "TOOL", cls: "stream-verb-read" };
+  }
+
+  function tailPreviewLines(text, maxLines) {
+    if (!text) return { preview: "", truncated: false, totalLines: 0 };
+    const lines = text.split("\n");
+    if (lines.length <= maxLines && text.length <= 600) {
+      return { preview: text, truncated: false, totalLines: lines.length };
+    }
+    const slice = lines.slice(-maxLines).join("\n");
+    const clipped = slice.length > 600 ? "…" + slice.slice(-600) : slice;
+    return { preview: clipped, truncated: true, totalLines: lines.length };
+  }
+
   function renderActivityFeed() {
     if (!els.activityFeed) return;
     const feed = els.activityFeed;
+    const prevTop = feed.scrollTop;
     feed.replaceChildren();
 
     const filtered = state.activityTurns.filter((t) => turnMatchesFilter(t, state.activityFilter));
@@ -1414,14 +1491,18 @@
       const msg = state.activityTurns.length === 0
         ? (state.activityMeta && state.activityMeta.mode === "status-only"
             ? "Waiting for task progress or completion transcript…"
-            : "Waiting for agent turns…")
-        : "No turns match the selected filter.";
+            : "Waiting for agent activity…")
+        : "No events match the selected filter.";
       feed.appendChild(el("div", { class: "muted activity-empty", text: msg }));
       return;
     }
 
-    for (const turnEv of filtered) {
-      feed.appendChild(renderTurnCard(turnEv));
+    if (state.activityView === "stream") {
+      feed.appendChild(renderStreamTimeline(filtered));
+    } else {
+      for (const turnEv of filtered) {
+        feed.appendChild(renderTurnCard(turnEv));
+      }
     }
 
     if (state.activityDone) {
@@ -1440,11 +1521,185 @@
         d.transcriptRef ? el("div", { class: "muted activity-transcript-ref", text: "Transcript ConfigMap: " + d.transcriptRef }) : null
       );
       feed.appendChild(doneCard);
+    } else if (state.activityView === "stream") {
+      const liveFooter = el(
+        "div",
+        { class: "stream-live-footer" },
+        el("span", { class: "spinner-ring" }),
+        el("span", {
+          id: "stream-live-footer-text",
+          text: state.activityProgressText || "Agent working… streaming live",
+        })
+      );
+      liveFooter.lastChild.id = "stream-live-footer-text";
+      feed.appendChild(liveFooter);
     }
 
     if (state.activityAutoScroll) {
       feed.scrollTop = feed.scrollHeight;
+    } else {
+      feed.scrollTop = prevTop;
     }
+  }
+
+  function renderStreamTimeline(turns) {
+    const timeline = el("div", { class: "stream-timeline" });
+
+    for (const turnEv of turns) {
+      const msgs = turnEv.messages || [];
+      const toolResultsById = new Map();
+      for (const m of msgs) {
+        if (m.role === "tool" && m.tool_call_id) {
+          toolResultsById.set(m.tool_call_id, m);
+        }
+      }
+      const renderedToolResults = new Set();
+
+      for (const m of msgs) {
+        if (m.role === "assistant") {
+          if (m.reasoning_content && m.reasoning_content.trim() && state.activityFilter === "all") {
+            const fullThought = m.reasoning_content.trim();
+            const isLong = fullThought.length > 260;
+            const snippet = isLong ? fullThought.slice(0, 260).trimEnd() + "…" : fullThought;
+            const thoughtBlock = el("div", { class: "stream-item stream-thought" });
+            if (isLong) {
+              thoughtBlock.appendChild(
+                el(
+                  "details",
+                  { class: "stream-thought-details" },
+                  el(
+                    "summary",
+                    { class: "stream-thought-summary" },
+                    el("span", { class: "stream-thought-tag", text: "Thought" }),
+                    el("span", { class: "stream-thought-preview", text: snippet }),
+                    el("span", { class: "stream-expand-hint", text: "full (" + fullThought.length + ")" })
+                  ),
+                  el("pre", { class: "turn-pre turn-pre-reasoning", text: fullThought })
+                )
+              );
+            } else {
+              thoughtBlock.appendChild(
+                el(
+                  "div",
+                  { class: "stream-thought-inline" },
+                  el("span", { class: "stream-thought-tag", text: "Thought" }),
+                  el("span", { text: snippet })
+                )
+              );
+            }
+            timeline.appendChild(thoughtBlock);
+          }
+
+          if (m.content && m.content.trim() && state.activityFilter === "all") {
+            timeline.appendChild(
+              el(
+                "div",
+                { class: "stream-item stream-prose" },
+                el("span", { class: "stream-dot stream-dot-prose" }),
+                el("div", { class: "stream-prose-text", text: m.content.trim() })
+              )
+            );
+          }
+
+          if (m.tool_calls && m.tool_calls.length > 0) {
+            for (const tc of m.tool_calls) {
+              const fnName = (tc.function && tc.function.name) || "tool";
+              const fnArgs = (tc.function && tc.function.arguments) || "";
+              const res = tc.id ? toolResultsById.get(tc.id) : null;
+              if (res && tc.id) renderedToolResults.add(tc.id);
+              const parsed = parseToolOutput(res ? res.content : "");
+              const hasErr = (parsed.exitCode !== null && parsed.exitCode !== 0) ||
+                (res && isErrorToolText(res.content));
+              if (state.activityFilter === "errors" && !hasErr) continue;
+
+              const verb = toolVerbMeta(fnName);
+              const argSummary = summarizeToolArgs(fnName, fnArgs);
+
+              const headerRow = el(
+                "div",
+                { class: "stream-step-head" },
+                el("span", { class: "stream-verb " + verb.cls, text: verb.label }),
+                el("span", { class: "stream-step-target", text: argSummary || fnName, title: fnArgs })
+              );
+              if (parsed.exitCode !== null) {
+                headerRow.appendChild(
+                  el("span", {
+                    class: parsed.exitCode === 0 ? "stream-exit stream-exit-ok" : "stream-exit stream-exit-err",
+                    text: parsed.exitCode === 0 ? "✓ 0" : "✗ " + parsed.exitCode,
+                  })
+                );
+              } else if (hasErr) {
+                headerRow.appendChild(el("span", { class: "stream-exit stream-exit-err", text: "error" }));
+              }
+
+              const step = el(
+                "div",
+                { class: hasErr ? "stream-item stream-step stream-step-err" : "stream-item stream-step" },
+                el("span", { class: hasErr ? "stream-dot stream-dot-err" : "stream-dot stream-dot-tool" }),
+                headerRow
+              );
+
+              // Show inline output preview automatically for bash / errors / submit_result
+              // so you can read what happened without clicking every tool row.
+              const showInlineOut = parsed.text && (
+                verb.label === "RUN" || verb.label === "SUBMIT" || hasErr
+              );
+              if (showInlineOut) {
+                const { preview, truncated, totalLines } = tailPreviewLines(parsed.text, hasErr ? 10 : 6);
+                step.appendChild(el("pre", { class: "stream-terminal-preview", text: preview }));
+                if (truncated) {
+                  step.appendChild(
+                    el(
+                      "details",
+                      { class: "stream-more-details" },
+                      el("summary", { text: "Show full output (" + totalLines + " lines)" }),
+                      el("pre", { class: "turn-pre turn-pre-out", text: parsed.text })
+                    )
+                  );
+                }
+              } else if (parsed.text || fnArgs) {
+                step.appendChild(
+                  el(
+                    "details",
+                    { class: "stream-more-details" },
+                    el("summary", { text: parsed.text ? "Inspect output (" + parsed.text.length + " chars)" : "Inspect args" }),
+                    fnArgs ? el("pre", { class: "turn-pre", text: fnArgs }) : null,
+                    parsed.text ? el("pre", { class: "turn-pre turn-pre-out", text: parsed.text }) : null
+                  )
+                );
+              }
+              timeline.appendChild(step);
+            }
+          }
+        } else if (m.role === "tool") {
+          if (m.tool_call_id && renderedToolResults.has(m.tool_call_id)) continue;
+          const parsed = parseToolOutput(m.content || "");
+          const hasErr = (parsed.exitCode !== null && parsed.exitCode !== 0) || isErrorToolText(m.content);
+          if (state.activityFilter === "errors" && !hasErr) continue;
+          const { preview } = tailPreviewLines(parsed.text, 5);
+          timeline.appendChild(
+            el(
+              "div",
+              { class: hasErr ? "stream-item stream-step stream-step-err" : "stream-item stream-step" },
+              el("span", { class: hasErr ? "stream-dot stream-dot-err" : "stream-dot stream-dot-tool" }),
+              el(
+                "div",
+                { class: "stream-step-head" },
+                el("span", { class: "stream-verb stream-verb-read", text: m.name || "RESULT" })
+              ),
+              preview ? el("pre", { class: "stream-terminal-preview", text: preview }) : null
+            )
+          );
+        } else if (m.content && m.content.trim()) {
+          if (state.activityFilter === "errors" && !isErrorToolText(m.content)) continue;
+          timeline.appendChild(
+            el("div", { class: "stream-item turn-system-note", text: "[" + m.role + "] " + m.content.trim() })
+          );
+        }
+      }
+    }
+
+    return timeline;
   }
 
   function renderTurnCard(turnEv) {
@@ -1546,6 +1801,23 @@
   });
   if (els.activityClose) {
     els.activityClose.addEventListener("click", closeActivityDrawer);
+  }
+  if (els.activityViewToggle) {
+    syncActivityViewButtons();
+    els.activityViewToggle.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-view]");
+      if (!btn) return;
+      const mode = btn.dataset.view;
+      if (mode !== "stream" && mode !== "turns") return;
+      state.activityView = mode;
+      try {
+        window.localStorage.setItem("meitheal.activityViewMode", mode);
+      } catch {
+        // ignore storage errors
+      }
+      syncActivityViewButtons();
+      renderActivityFeed();
+    });
   }
   if (els.activityFilters) {
     els.activityFilters.addEventListener("click", (e) => {
