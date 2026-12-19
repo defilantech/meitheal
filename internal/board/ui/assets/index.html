@@ -21,6 +21,7 @@
     </div>
     <div class="topbar-right">
       <nav id="board-tabs" class="board-tabs" aria-label="Repository boards"></nav>
+      <button id="new-initiative-btn" class="btn btn-primary" type="button">+ New Initiative</button>
       <button id="inbox-toggle" class="btn btn-attention" type="button">
         Attention Needed <span id="inbox-count" class="badge">0</span>
       </button>
@@ -34,6 +35,14 @@
       <span id="fleet-summary" class="muted"></span>
     </div>
     <div id="fleet-cards" class="fleet-cards"></div>
+  </section>
+
+  <section id="initiative-strip" class="initiative-strip hidden" aria-label="Autonomous Initiatives">
+    <div class="fleet-strip-header">
+      <span class="section-label">Org Floor · Initiatives</span>
+      <span id="initiative-summary" class="muted"></span>
+    </div>
+    <div id="initiative-cards" class="initiative-cards"></div>
   </section>
 
   <main class="workspace">
@@ -51,6 +60,33 @@
     <div id="decision-list" class="drawer-body"></div>
   </aside>
 
+  <aside id="activity-drawer" class="drawer drawer-wide hidden" aria-label="Live Agent Activity Stream">
+    <div class="drawer-header">
+      <div class="activity-header-main">
+        <div class="activity-title-row">
+          <h2 id="activity-title">Agent Activity</h2>
+          <span class="chip chip-readonly">Read-Only</span>
+          <span id="activity-mode-pill" class="init-phase-pill">Connecting…</span>
+        </div>
+        <span id="activity-meta" class="muted activity-meta-line"></span>
+      </div>
+      <button id="activity-close" class="btn btn-ghost" type="button" aria-label="Close activity stream">✕</button>
+    </div>
+    <div id="activity-pulse" class="activity-pulse-bar hidden"></div>
+    <div class="activity-toolbar">
+      <div id="activity-filters" class="activity-filter-group">
+        <button type="button" class="tab-btn active" data-filter="all">All</button>
+        <button type="button" class="tab-btn" data-filter="tools">Tools Only</button>
+        <button type="button" class="tab-btn" data-filter="errors">Errors</button>
+      </div>
+      <label class="activity-autoscroll">
+        <input id="activity-autoscroll" type="checkbox" checked />
+        <span>Auto-scroll</span>
+      </label>
+    </div>
+    <div id="activity-feed" class="drawer-body activity-feed"></div>
+  </aside>
+
   <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
     <div class="modal-card">
       <h2 id="auth-title">Sign in to Meitheal Command Center</h2>
@@ -61,6 +97,32 @@
         <p id="auth-error" class="error-text hidden"></p>
         <div class="modal-actions">
           <button class="btn btn-primary" type="submit">Connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="initiative-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="init-modal-title">
+    <div class="modal-card modal-card-wide">
+      <h2 id="init-modal-title">New Autonomous Initiative</h2>
+      <p class="muted">Assign a product problem to a Meitheal PM Agent. It will research, draft a PRD, park product Decisions for you, and slice non-overlapping stories.</p>
+      <form id="initiative-form">
+        <label class="field-label" for="init-board">Target Product / Board</label>
+        <select id="init-board" class="input" required></select>
+        <label class="field-label" for="init-title">Initiative Title</label>
+        <input id="init-title" class="input" type="text" placeholder="e.g. Air-gapped OCI attestation bundle export" required />
+        <label class="field-label" for="init-goal">Problem Statement / Goal</label>
+        <textarea id="init-goal" class="input textarea" rows="4" placeholder="Describe the user problem, desired outcome, and key edge cases..." required></textarea>
+        <label class="field-label" for="init-constraints">Constraints (one per line, optional)</label>
+        <textarea id="init-constraints" class="input textarea" rows="2" placeholder="Zero runtime network calls in verify path"></textarea>
+        <label class="checkbox-row">
+          <input id="init-require-prd" type="checkbox" checked />
+          <span>Require my PRD approval before dispatching story Workloads</span>
+        </label>
+        <p id="init-error" class="error-text hidden"></p>
+        <div class="modal-actions">
+          <button id="init-cancel-btn" class="btn btn-ghost" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Launch Initiative</button>
         </div>
       </form>
     </div>

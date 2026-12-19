@@ -10,26 +10,65 @@
     { key: "pr-ready", title: "PR Ready" },
   ];
 
+  const RUNNING_INITIATIVE_PHASES = new Set([
+    "Researching",
+    "DraftingPRD",
+    "SlicingStories",
+    "Executing",
+    "QAValidating",
+  ]);
+
   const state = {
     snapshot: null,
     activeBoard: "",
     eventSource: null,
     highlightedDecision: "",
+    lastDecisionsKey: "",
+    decisionDrafts: {},
+    activityTask: "",
+    activitySource: null,
+    activityTurns: [],
+    activityMeta: null,
+    activityDone: null,
+    activityFilter: "all",
+    activityAutoScroll: true,
   };
 
   const els = {
     sseBadge: document.getElementById("sse-badge"),
     readonlyBadge: document.getElementById("readonly-badge"),
     boardTabs: document.getElementById("board-tabs"),
+    newInitBtn: document.getElementById("new-initiative-btn"),
     inboxToggle: document.getElementById("inbox-toggle"),
     inboxCount: document.getElementById("inbox-count"),
     logoutBtn: document.getElementById("logout-btn"),
     fleetSummary: document.getElementById("fleet-summary"),
     fleetCards: document.getElementById("fleet-cards"),
+    initStrip: document.getElementById("initiative-strip"),
+    initSummary: document.getElementById("initiative-summary"),
+    initCards: document.getElementById("initiative-cards"),
+    initModal: document.getElementById("initiative-modal"),
+    initForm: document.getElementById("initiative-form"),
+    initBoard: document.getElementById("init-board"),
+    initTitle: document.getElementById("init-title"),
+    initGoal: document.getElementById("init-goal"),
+    initConstraints: document.getElementById("init-constraints"),
+    initRequirePRD: document.getElementById("init-require-prd"),
+    initError: document.getElementById("init-error"),
+    initCancelBtn: document.getElementById("init-cancel-btn"),
     kanbanBoard: document.getElementById("kanban-board"),
     drawer: document.getElementById("decision-drawer"),
     drawerClose: document.getElementById("drawer-close"),
     decisionList: document.getElementById("decision-list"),
+    activityDrawer: document.getElementById("activity-drawer"),
+    activityClose: document.getElementById("activity-close"),
+    activityTitle: document.getElementById("activity-title"),
+    activityModePill: document.getElementById("activity-mode-pill"),
+    activityMeta: document.getElementById("activity-meta"),
+    activityPulse: document.getElementById("activity-pulse"),
+    activityFilters: document.getElementById("activity-filters"),
+    activityAutoScroll: document.getElementById("activity-autoscroll"),
+    activityFeed: document.getElementById("activity-feed"),
     authModal: document.getElementById("auth-modal"),
     authForm: document.getElementById("auth-form"),
     authToken: document.getElementById("auth-token"),
@@ -49,6 +88,9 @@
         else if (k === "target") node.setAttribute("target", v);
         else if (k === "rel") node.setAttribute("rel", v);
         else if (k === "type") node.type = v;
+        else if (k === "name") node.name = v;
+        else if (k === "checked") node.checked = Boolean(v);
+        else if (k === "open") node.open = Boolean(v);
         else if (k === "value") node.value = v;
         else if (k === "placeholder") node.placeholder = v;
         else if (k.startsWith("on") && typeof v === "function") {
@@ -155,11 +197,15 @@
     if (!snap) return;
 
     els.readonlyBadge.classList.toggle("hidden", !snap.readOnly);
+    if (els.newInitBtn) {
+      els.newInitBtn.classList.toggle("hidden", Boolean(snap.readOnly));
+    }
     const pendingCount = (snap.decisions || []).length;
     els.inboxCount.textContent = String(pendingCount);
 
     renderBoardTabs(snap);
     renderFleetStrip(snap);
+    renderInitiatives(snap);
     renderKanban(snap);
     renderDecisions(snap);
   }
@@ -200,48 +246,117 @@
     }
   }
 
+  function shortTaskLabel(taskName) {
+    if (!taskName) return "";
+    // Trim long initiative/workload prefix so the live step (e.g. story-1-code-manifests) fits cleanly.
+    const idx = taskName.indexOf("-story-");
+    if (idx >= 0) return taskName.slice(idx + 1);
+    const pmIdx = taskName.indexOf("-pm-");
+    if (pmIdx >= 0) return taskName.slice(pmIdx + 1);
+    return taskName.length > 36 ? "…" + taskName.slice(-35) : taskName;
+  }
+
   function renderFleetStrip(snap) {
     els.fleetCards.replaceChildren();
-    const nodes = (snap.fleet && snap.fleet.nodes) || [];
+    const allNodes = (snap.fleet && snap.fleet.nodes) || [];
+    const nodes = allNodes.filter((n) => n.phase !== "Draining");
     const llmk = (snap.fleet && snap.fleet.llmkube) || [];
     const onlineNodes = nodes.filter((n) => n.online).length;
+    const busyLLM = llmk.filter((s) => s.activeJobs && s.activeJobs.length > 0).length;
     els.fleetSummary.textContent =
-      onlineNodes + "/" + nodes.length + " FleetNodes online · " + llmk.length + " LLMKube services";
+      llmk.length + " active LLMKube service" + (llmk.length === 1 ? "" : "s") +
+      (busyLLM > 0 ? " (" + busyLLM + " serving live)" : "") +
+      " · " + onlineNodes + "/" + nodes.length + " FleetNodes online";
 
-    for (const n of nodes) {
-      const dotClass = n.online ? "dot-online" : (n.alwaysOn ? "dot-offline" : "dot-sleep");
+    // Render wired LLMKube inference services first so active inference lanes
+    // and real-time jobs are visible immediately without scrolling.
+    for (const svc of llmk) {
+      const jobs = svc.activeJobs || [];
+      const isBusy = jobs.length > 0;
+      const dotClass = isBusy ? "live-dot live-dot-running" : (svc.ready ? "dot dot-online" : "dot dot-sleep");
+      const label = svc.kind + (svc.model ? " · " + svc.model : "") + (svc.phase ? " (" + svc.phase + ")" : "");
+
+      const topRight = isBusy
+        ? el(
+            "span",
+            { class: "fleet-live-pill", title: label },
+            el("span", { class: "spinner-ring" }),
+            jobs.length + " live"
+          )
+        : el("span", { class: dotClass, title: label });
+
+      const children = [
+        isBusy ? el("div", { class: "running-progress-bar" }) : null,
+        el(
+          "div",
+          { class: "fleet-card-top" },
+          el("span", { class: "fleet-name", text: svc.name, title: svc.name }),
+          topRight
+        ),
+        el("div", { class: "fleet-meta", text: label }),
+      ];
+
+      if (svc.roles && svc.roles.length > 0) {
+        const roleRow = el("div", { class: "fleet-role-row" });
+        for (const r of svc.roles) {
+          roleRow.appendChild(el("span", { class: "fleet-role-chip", text: r }));
+        }
+        children.push(roleRow);
+      }
+
+      if (isBusy) {
+        const jobList = el("div", { class: "fleet-job-list" });
+        for (const job of jobs.slice(0, 2)) {
+          jobList.appendChild(
+            el(
+              "div",
+              {
+                class: "fleet-job-row fleet-job-clickable",
+                title: "Watch live activity: " + job.agentName + " (" + (job.model || job.role) + "): " + job.taskName,
+                onclick: () => openActivityDrawer(job.taskName),
+              },
+              el("span", { class: "live-dot live-dot-running" }),
+              el("span", { class: "fleet-job-agent", text: job.agentName }),
+              el("span", { class: "fleet-job-task", text: shortTaskLabel(job.taskName) })
+            )
+          );
+        }
+        if (jobs.length > 2) {
+          jobList.appendChild(el("div", { class: "fleet-meta", text: "+" + (jobs.length - 2) + " more" }));
+        }
+        children.push(jobList);
+      }
+
+      els.fleetCards.appendChild(
+        el("div", { class: isBusy ? "fleet-card fleet-card-busy" : "fleet-card" }, ...children)
+      );
+    }
+
+    // Sort FleetNodes so busy/online org workers appear ahead of idle/offline nodes.
+    const sortedNodes = nodes.slice().sort((a, b) => {
+      if ((b.activeTasks || 0) !== (a.activeTasks || 0)) return (b.activeTasks || 0) - (a.activeTasks || 0);
+      if (Boolean(b.online) !== Boolean(a.online)) return b.online ? 1 : -1;
+      return a.name.localeCompare(b.name);
+    });
+
+    for (const n of sortedNodes) {
+      const isBusy = n.online && n.activeTasks > 0;
+      const dotClass = isBusy ? "live-dot live-dot-running" : (n.online ? "dot dot-online" : (n.alwaysOn ? "dot dot-offline" : "dot dot-sleep"));
       const statusText = n.online
         ? "online · " + n.activeTasks + " active"
         : (n.alwaysOn ? "offline" : "sleeping laptop");
       els.fleetCards.appendChild(
         el(
           "div",
-          { class: "fleet-card" },
+          { class: isBusy ? "fleet-card fleet-card-busy" : "fleet-card" },
+          isBusy ? el("div", { class: "running-progress-bar" }) : null,
           el(
             "div",
             { class: "fleet-card-top" },
-            el("span", { class: "fleet-name", text: n.name }),
-            el("span", { class: "dot " + dotClass, title: statusText })
+            el("span", { class: "fleet-name", text: n.name, title: n.name }),
+            el("span", { class: dotClass, title: statusText })
           ),
           el("div", { class: "fleet-meta", text: statusText })
-        )
-      );
-    }
-
-    for (const svc of llmk) {
-      const dotClass = svc.ready ? "dot-online" : "dot-sleep";
-      const label = svc.kind + (svc.model ? " · " + svc.model : "") + (svc.phase ? " (" + svc.phase + ")" : "");
-      els.fleetCards.appendChild(
-        el(
-          "div",
-          { class: "fleet-card" },
-          el(
-            "div",
-            { class: "fleet-card-top" },
-            el("span", { class: "fleet-name", text: svc.name }),
-            el("span", { class: "dot " + dotClass, title: label })
-          ),
-          el("div", { class: "fleet-meta", text: label })
         )
       );
     }
@@ -316,23 +431,38 @@
       );
     }
 
+    let hasRunningTask = false;
     if (card.tasks && card.tasks.length > 0) {
       const tList = el("div", { class: "task-list" });
       for (const t of card.tasks) {
+        const isRunning = t.phase === "Running" || t.phase === "Scheduled";
+        if (t.phase === "Running") hasRunningTask = true;
         let prog = t.phase || "Pending";
         if (t.assignedNode) prog += " @ " + t.assignedNode;
         if (t.liveProgress && t.liveProgress.currentTurn) {
           prog += " · T" + t.liveProgress.currentTurn;
           if (t.liveProgress.lastTool) prog += " " + t.liveProgress.lastTool;
         }
+        const kindNode = isRunning
+          ? el("span", { class: "task-kind-live" }, el("span", { class: "live-dot live-dot-running" }), t.kind)
+          : el("span", { text: t.kind });
         const row = el(
           "div",
-          { class: "task-row" },
+          {
+            class: isRunning ? "task-row task-row-running task-row-clickable" : "task-row task-row-clickable",
+            title: (isRunning ? "Watch live stream: " : "View transcript: ") + t.name,
+            onclick: () => openActivityDrawer(t.name),
+          },
           el(
             "div",
             { class: "task-row-top" },
-            el("span", { text: t.kind }),
-            el("span", { class: "muted", text: prog })
+            kindNode,
+            el(
+              "span",
+              { class: "task-row-right" },
+              el("span", { class: "muted", text: prog }),
+              el("span", { class: "task-watch-hint", text: isRunning ? "Watch" : "Log" })
+            )
           )
         );
         if (t.waitingReason) {
@@ -415,12 +545,51 @@
     }
 
     if (actions.childNodes.length > 0) nodes.push(actions);
-    return el("article", { class: "card" }, ...nodes);
+    const isCardActive = hasRunningTask || card.column === "planning" || card.column === "building";
+    return el("article", { class: isCardActive ? "card card-running" : "card" }, ...nodes);
+  }
+
+  function parseDecisionQuestions(dec) {
+    const ev = dec.evidence || {};
+    if (ev.questionsJSON) {
+      try {
+        const parsed = JSON.parse(ev.questionsJSON);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((q, idx) => ({
+            id: q.id || "OQ-" + (idx + 1),
+            question: q.question || "",
+            rationale: q.rationale || q.recommendation || "",
+            options: Array.isArray(q.options) ? q.options : [],
+          })).filter((q) => q.question);
+        }
+      } catch {
+        // fall through to plain openQuestions parsing
+      }
+    }
+    if (ev.openQuestions) {
+      const lines = ev.openQuestions.split("\n").map((s) => s.trim()).filter(Boolean);
+      return lines.map((line, idx) => {
+        const m = line.match(/^([A-Za-z]+-\d+):\s*(.+)$/);
+        if (m) return { id: m[1], question: m[2], rationale: "", options: [] };
+        return { id: "OQ-" + (idx + 1), question: line, rationale: "", options: [] };
+      });
+    }
+    return [];
   }
 
   function renderDecisions(snap) {
-    els.decisionList.replaceChildren();
     const list = snap.decisions || [];
+    const key = JSON.stringify(
+      list.map((d) => [d.name, d.summary, d.evidence || null, d.options || null])
+    ) + "|ro=" + Boolean(snap.readOnly);
+    // Avoid clobbering radio selections / typed answers on periodic SSE ticks
+    // when the set of pending Decisions has not changed.
+    if (key === state.lastDecisionsKey && els.decisionList.childNodes.length > 0) {
+      return;
+    }
+    state.lastDecisionsKey = key;
+
+    els.decisionList.replaceChildren();
     if (list.length === 0) {
       els.decisionList.appendChild(el("div", { class: "muted", text: "No pending Decisions. Your fleet is clear." }));
       return;
@@ -439,10 +608,72 @@
       el("span", { class: "repo-tag", text: (dec.repo || "") + (dec.issue ? " #" + dec.issue : "") })
     );
 
+    const questions = parseDecisionQuestions(dec);
+    const ev = dec.evidence || {};
+
+    // Keep the headline crisp when individual question cards render below.
+    let headline = dec.summary || "";
+    if (questions.length > 0 && headline.length > 140 && headline.includes("OQ-")) {
+      headline = questions.length + " product decision" + (questions.length === 1 ? "" : "s") + " needed";
+    }
+
     const children = [
       header,
-      el("div", { class: "card-title", text: dec.summary }),
+      el("div", { class: "card-title decision-headline", text: headline }),
     ];
+
+    // Collapsible PRD & Stories context box when present on product/PRD Decisions.
+    if (ev.prdSummary || ev.storiesList || ev.decisionsLocked) {
+      const storyLines = (ev.storiesList || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      const lockedLines = (ev.decisionsLocked || "").split("\n").map((s) => s.trim()).filter(Boolean);
+      const details = el(
+        "details",
+        { class: "prd-preview", open: questions.length === 0 },
+        el("summary", {
+          class: "prd-preview-summary",
+          text: "PRD & Proposed Stories" + (storyLines.length ? " (" + storyLines.length + ")" : ""),
+        })
+      );
+      const body = el("div", { class: "prd-preview-body" });
+      if (ev.prdSummary) {
+        body.appendChild(el("p", { class: "prd-summary-text", text: ev.prdSummary }));
+      }
+      if (storyLines.length > 0) {
+        body.appendChild(el("div", { class: "prd-subhead", text: "Proposed Stories" }));
+        const ul = el("div", { class: "prd-story-list" });
+        for (const line of storyLines) {
+          const m = line.match(/^([^:]+):\s*(.+)$/);
+          if (m) {
+            ul.appendChild(
+              el(
+                "div",
+                { class: "prd-story-row" },
+                el("span", { class: "story-id-pill", text: m[1] }),
+                el("span", { text: m[2] })
+              )
+            );
+          } else {
+            ul.appendChild(el("div", { class: "prd-story-row", text: line }));
+          }
+        }
+        body.appendChild(ul);
+      }
+      if (lockedLines.length > 0) {
+        const lockedDetails = el(
+          "details",
+          { class: "prd-locked-details" },
+          el("summary", { class: "prd-subhead", text: "Locked Decisions (" + lockedLines.length + ")" })
+        );
+        const lList = el("ul", { class: "prd-locked-list" });
+        for (const l of lockedLines) {
+          lList.appendChild(el("li", { text: l }));
+        }
+        lockedDetails.appendChild(lList);
+        body.appendChild(lockedDetails);
+      }
+      details.appendChild(body);
+      children.push(details);
+    }
 
     let planDraft = null;
     if (dec.planSnapshot) {
@@ -485,6 +716,209 @@
       redrawSlices();
       editor.appendChild(slicesWrap);
       children.push(editor);
+    }
+
+    // Structured per-question OpenCode-style flow when openQuestions are present.
+    if (questions.length > 0) {
+      if (!state.decisionDrafts[dec.name]) {
+        const initDraft = { answers: {}, custom: {}, extraNote: "" };
+        for (const q of questions) {
+          const rec = (q.options || []).find((o) => o.recommended) || (q.options || [])[0];
+          initDraft.answers[q.id] = rec ? rec.label : "__custom__";
+          initDraft.custom[q.id] = "";
+        }
+        state.decisionDrafts[dec.name] = initDraft;
+      }
+      const draft = state.decisionDrafts[dec.name];
+      const qWrap = el("div", { class: "question-list" });
+
+      for (const q of questions) {
+        const qCard = el("div", { class: "question-card" });
+        qCard.appendChild(
+          el(
+            "div",
+            { class: "question-header" },
+            el("span", { class: "question-id-pill", text: q.id }),
+            el("span", { class: "question-text", text: q.question })
+          )
+        );
+        if (q.rationale) {
+          qCard.appendChild(
+            el(
+              "div",
+              { class: "question-rationale" },
+              el("strong", { text: "PM recommendation: " }),
+              q.rationale
+            )
+          );
+        }
+
+        const radioName = "dec-" + dec.name + "-" + q.id;
+        const optGroup = el("div", { class: "question-options" });
+        let customRadio = null;
+
+        if (q.options && q.options.length > 0) {
+          for (const opt of q.options) {
+            const isSelected = draft.answers[q.id] === opt.label;
+            const radio = el("input", {
+              type: "radio",
+              name: radioName,
+              value: opt.label,
+              checked: isSelected,
+              disabled: readOnly,
+              onchange: () => {
+                draft.answers[q.id] = opt.label;
+                updateOptionStyles();
+              },
+            });
+            const optLabelRow = el(
+              "div",
+              { class: "option-label-row" },
+              el("span", { class: "option-label", text: opt.label }),
+              opt.recommended ? el("span", { class: "rec-badge", text: "Recommended" }) : null
+            );
+            const optText = el(
+              "div",
+              { class: "option-content" },
+              optLabelRow,
+              opt.description ? el("div", { class: "option-desc", text: opt.description }) : null
+            );
+            const row = el("label", { class: "option-row" + (isSelected ? " selected" : "") }, radio, optText);
+            row._radio = radio;
+            optGroup.appendChild(row);
+          }
+
+          // Custom / Other option row
+          const isCustomSelected = draft.answers[q.id] === "__custom__";
+          customRadio = el("input", {
+            type: "radio",
+            name: radioName,
+            value: "__custom__",
+            checked: isCustomSelected,
+            disabled: readOnly,
+            onchange: () => {
+              draft.answers[q.id] = "__custom__";
+              updateOptionStyles();
+            },
+          });
+          const customInput = el("input", {
+            class: "input option-custom-input",
+            placeholder: "Other / custom answer for " + q.id + "…",
+            value: draft.custom[q.id] || "",
+            disabled: readOnly,
+            onfocus: () => {
+              draft.answers[q.id] = "__custom__";
+              customRadio.checked = true;
+              updateOptionStyles();
+            },
+            oninput: (e) => {
+              draft.custom[q.id] = e.target.value;
+              draft.answers[q.id] = "__custom__";
+              customRadio.checked = true;
+              updateOptionStyles();
+            },
+          });
+          const customRow = el(
+            "label",
+            { class: "option-row option-row-custom" + (isCustomSelected ? " selected" : "") },
+            customRadio,
+            el("div", { class: "option-content" }, customInput)
+          );
+          customRow._radio = customRadio;
+          optGroup.appendChild(customRow);
+
+          const updateOptionStyles = () => {
+            for (const child of optGroup.children) {
+              if (child._radio) {
+                child.classList.toggle("selected", child._radio.checked);
+              }
+            }
+          };
+          qCard.appendChild(optGroup);
+        } else {
+          // Backwards-compatible fallback: per-question text input.
+          const qInput = el("input", {
+            class: "input",
+            placeholder: "Your decision for " + q.id + "…",
+            value: draft.custom[q.id] || "",
+            disabled: readOnly,
+            oninput: (e) => {
+              draft.custom[q.id] = e.target.value;
+            },
+          });
+          qCard.appendChild(qInput);
+        }
+
+        qWrap.appendChild(qCard);
+      }
+
+      children.push(qWrap);
+
+      const extraNoteInput = el("input", {
+        class: "input",
+        placeholder: "Additional guidance for the engineering team (optional)…",
+        value: draft.extraNote || "",
+        disabled: readOnly,
+        oninput: (e) => { draft.extraNote = e.target.value; },
+      });
+      children.push(extraNoteInput);
+
+      const actions = el("div", { class: "card-actions decision-actions-bar" });
+      actions.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          disabled: readOnly,
+          text: "Submit Decisions & Start Stories",
+          onclick: () => {
+            const lines = [];
+            for (const q of questions) {
+              const choice = draft.answers[q.id];
+              if (choice && choice !== "__custom__") {
+                lines.push(q.id + ": " + choice);
+              } else {
+                const customVal = (draft.custom[q.id] || "").trim();
+                if (!customVal) {
+                  toast("Please select or enter an answer for " + q.id, true);
+                  return;
+                }
+                lines.push(q.id + ": " + customVal);
+              }
+            }
+            if (draft.extraNote && draft.extraNote.trim()) {
+              lines.push("Notes: " + draft.extraNote.trim());
+            }
+            delete state.decisionDrafts[dec.name];
+            answerDecision(dec.name, "approve", lines.join(" | "), null);
+          },
+        })
+      );
+      actions.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          disabled: readOnly,
+          text: "Revise PRD",
+          onclick: () => {
+            delete state.decisionDrafts[dec.name];
+            answerDecision(dec.name, "revise", extraNoteInput.value, null);
+          },
+        })
+      );
+      actions.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-danger btn-sm",
+          disabled: readOnly,
+          text: "Dismiss",
+          onclick: () => {
+            delete state.decisionDrafts[dec.name];
+            answerDecision(dec.name, "dismiss", extraNoteInput.value, null);
+          },
+        })
+      );
+      children.push(actions);
+      return el("div", { class: "decision-item" }, ...children);
     }
 
     const noteInput = el("input", {
@@ -589,17 +1023,516 @@
     }
   }
 
+  function renderInitiatives(snap) {
+    if (!els.initStrip || !els.initCards) return;
+    const items = snap.initiatives || [];
+    els.initStrip.classList.toggle("hidden", items.length === 0);
+    if (items.length === 0) return;
+
+    const activeCount = items.filter((i) => !["Completed", "Failed", "Paused"].includes(i.phase)).length;
+    els.initSummary.textContent = activeCount + " active · " + items.length + " total";
+    els.initCards.replaceChildren();
+
+    for (const init of items) {
+      const isRunning = !init.paused && RUNNING_INITIATIVE_PHASES.has(init.phase);
+      const isAwaiting = !init.paused && init.phase === "AwaitingDecisions";
+      const progressText = init.storiesTotal > 0
+        ? init.storiesDone + "/" + init.storiesTotal + " stories done" + (init.storiesRunning ? " (" + init.storiesRunning + " running)" : "")
+        : (init.activeTaskRef ? "active: " + init.activeTaskRef : init.phase);
+
+      let cardClass = "initiative-card";
+      let pillClass = "init-phase-pill";
+      if (isRunning) {
+        cardClass += " initiative-card-running";
+        pillClass += " init-phase-running";
+      } else if (isAwaiting) {
+        cardClass += " initiative-card-awaiting";
+        pillClass += " init-phase-awaiting";
+      } else if (init.phase === "Failed") {
+        pillClass += " init-phase-failed";
+      } else if (init.phase === "Completed" || init.phase === "ReadyForRelease") {
+        pillClass += " init-phase-done";
+      }
+
+      const phaseBadge = el(
+        "span",
+        { class: pillClass },
+        isRunning ? el("span", { class: "spinner-ring" }) : null,
+        isAwaiting ? el("span", { class: "live-dot live-dot-amber" }) : null,
+        init.phase
+      );
+
+      const actions = [];
+      if (init.pendingDecisions && init.pendingDecisions.length > 0) {
+        actions.push(
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-attention",
+            text: "Review Decision",
+            onclick: () => openDrawer(init.pendingDecisions[0]),
+          })
+        );
+      }
+      if (init.activeTaskRef) {
+        actions.push(
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            text: isRunning ? "Watch Live" : "View Log",
+            onclick: () => openActivityDrawer(init.activeTaskRef),
+          })
+        );
+      }
+      if (!snap.readOnly && !["Completed", "Failed"].includes(init.phase)) {
+        actions.push(
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-ghost",
+            text: init.paused ? "Resume" : "Pause",
+            onclick: () => toggleInitiativePause(init.name, !init.paused),
+          })
+        );
+      }
+
+      els.initCards.appendChild(
+        el(
+          "div",
+          { class: cardClass },
+          isRunning ? el("div", { class: "running-progress-bar" }) : null,
+          el(
+            "div",
+            { class: "fleet-card-top" },
+            el("span", { class: "fleet-name", text: init.title, title: init.title }),
+            phaseBadge
+          ),
+          el("div", { class: "fleet-meta", text: init.boardName + " · " + progressText }),
+          actions.length > 0 ? el("div", { class: "init-actions" }, ...actions) : null
+        )
+      );
+    }
+  }
+
+  async function toggleInitiativePause(name, pause) {
+    try {
+      await apiFetch("/api/initiatives/" + encodeURIComponent(name) + "/" + (pause ? "pause" : "resume"), {
+        method: "POST",
+        body: "{}",
+      });
+      toast((pause ? "Paused " : "Resumed ") + name);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+
+  function openInitiativeModal() {
+    if (!els.initModal || !els.initBoard) return;
+    els.initBoard.replaceChildren();
+    const boards = (state.snapshot && state.snapshot.boards) || [];
+    for (const b of boards) {
+      const opt = el("option", { value: b.name, text: b.name + " (" + b.repo + ")" });
+      if (state.activeBoard && state.activeBoard === b.name) opt.selected = true;
+      els.initBoard.appendChild(opt);
+    }
+    els.initError.classList.add("hidden");
+    els.initModal.classList.remove("hidden");
+    els.initTitle.focus();
+  }
+
   function openDrawer(decisionName) {
+    closeActivityDrawer();
     state.highlightedDecision = decisionName || "";
     els.drawer.classList.remove("hidden");
   }
 
+  function closeActivityDrawer() {
+    if (state.activitySource) {
+      state.activitySource.close();
+      state.activitySource = null;
+    }
+    state.activityTask = "";
+    if (els.activityDrawer) {
+      els.activityDrawer.classList.add("hidden");
+    }
+  }
+
+  function openActivityDrawer(taskName) {
+    if (!taskName || !els.activityDrawer) return;
+    els.drawer.classList.add("hidden");
+    if (state.activitySource) {
+      state.activitySource.close();
+      state.activitySource = null;
+    }
+    state.activityTask = taskName;
+    state.activityTurns = [];
+    state.activityMeta = null;
+    state.activityDone = null;
+    state.activityAutoScroll = true;
+    if (els.activityAutoScroll) els.activityAutoScroll.checked = true;
+
+    els.activityTitle.textContent = shortTaskLabel(taskName);
+    els.activityTitle.title = taskName;
+    els.activityMeta.textContent = taskName;
+    setActivityModePill("Connecting…", "init-phase-pill");
+    els.activityPulse.classList.add("hidden");
+    els.activityPulse.replaceChildren();
+    els.activityFeed.replaceChildren(
+      el("div", { class: "muted activity-empty", text: "Connecting to read-only agent stream…" })
+    );
+    els.activityDrawer.classList.remove("hidden");
+
+    const es = new EventSource("/api/tasks/" + encodeURIComponent(taskName) + "/stream");
+    state.activitySource = es;
+
+    es.addEventListener("meta", (ev) => {
+      try {
+        const meta = JSON.parse(ev.data);
+        state.activityMeta = meta;
+        const parts = [];
+        if (meta.role) parts.push(meta.role);
+        if (meta.model) parts.push("model: " + meta.model);
+        if (meta.assignedNode) parts.push("node: " + meta.assignedNode);
+        if (meta.phase) parts.push(meta.phase);
+        els.activityMeta.textContent = parts.join(" · ") || taskName;
+
+        if (meta.mode === "live") {
+          setActivityModePill("Live Stream", "init-phase-pill init-phase-running", true);
+        } else if (meta.mode === "replay") {
+          setActivityModePill("Transcript Replay", "init-phase-pill init-phase-done", false);
+        } else {
+          setActivityModePill("Live Progress", "init-phase-pill init-phase-running", true);
+        }
+
+        if (meta.message) {
+          setActivityPulseText(meta.message, false);
+        } else if (meta.mode === "live") {
+          setActivityPulseText("Connected · awaiting next turn or decode heartbeat…", true);
+        }
+        renderActivityFeed();
+      } catch {
+        // ignore malformed meta frame
+      }
+    });
+
+    es.addEventListener("progress", (ev) => {
+      try {
+        const p = JSON.parse(ev.data);
+        const bits = [];
+        if (p.turn) bits.push("Turn " + p.turn);
+        if (p.tokens) bits.push(p.tokens + " tok");
+        if (p.lastTool) bits.push("last tool: " + p.lastTool);
+        if (p.phase) bits.push(p.phase);
+        setActivityPulseText("Decoding… " + (bits.join(" · ") || "active"), true);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.onmessage = (ev) => {
+      try {
+        const turnEv = JSON.parse(ev.data);
+        state.activityTurns.push(turnEv);
+        if (state.activityMeta && state.activityMeta.mode === "live") {
+          setActivityPulseText("Completed Turn " + turnEv.turn + " · streaming live…", true);
+        }
+        renderActivityFeed();
+      } catch {
+        // ignore
+      }
+    };
+
+    es.addEventListener("done", (ev) => {
+      try {
+        state.activityDone = JSON.parse(ev.data);
+      } catch {
+        state.activityDone = { phase: "Completed" };
+      }
+      if (state.activitySource === es) {
+        es.close();
+        state.activitySource = null;
+      }
+      const d = state.activityDone;
+      const ok = d.phase === "Succeeded" && d.verdict !== "NO-GO" && d.verdict !== "GATE-FAIL" && d.verdict !== "ERROR";
+      setActivityModePill(
+        (d.verdict || d.phase || "Done"),
+        "init-phase-pill " + (ok ? "init-phase-done" : "init-phase-failed"),
+        false
+      );
+      els.activityPulse.classList.add("hidden");
+      renderActivityFeed();
+    });
+
+    es.addEventListener("error", () => {
+      if (state.activityDone) return;
+      setActivityModePill("Reconnecting…", "init-phase-pill init-phase-awaiting", false);
+    });
+  }
+
+  function setActivityModePill(label, cls, spin) {
+    if (!els.activityModePill) return;
+    els.activityModePill.className = cls;
+    els.activityModePill.replaceChildren();
+    if (spin) els.activityModePill.appendChild(el("span", { class: "spinner-ring" }));
+    els.activityModePill.appendChild(document.createTextNode(label));
+  }
+
+  function setActivityPulseText(text, pulsing) {
+    if (!els.activityPulse) return;
+    els.activityPulse.classList.remove("hidden");
+    els.activityPulse.replaceChildren(
+      pulsing ? el("span", { class: "live-dot live-dot-running" }) : null,
+      el("span", { text })
+    );
+  }
+
+  function summarizeToolArgs(name, rawArgs) {
+    if (!rawArgs) return "";
+    try {
+      const obj = JSON.parse(rawArgs);
+      if (obj.path) return obj.path;
+      if (obj.file) return obj.file;
+      if (obj.command) return obj.command.slice(0, 90);
+      if (obj.cmd) return obj.cmd.slice(0, 90);
+      if (obj.query) return obj.query.slice(0, 90);
+      if (obj.verdict) return obj.verdict + (obj.summary ? " — " + String(obj.summary).slice(0, 70) : "");
+    } catch {
+      // fall through
+    }
+    return rawArgs.length > 90 ? rawArgs.slice(0, 90) + "…" : rawArgs;
+  }
+
+  function isErrorToolText(text) {
+    if (!text) return false;
+    return /\b(FAIL|ERROR|error:|exit status [1-9]|panic:|forbidden)\b/.test(text);
+  }
+
+  function turnMatchesFilter(turnEv, filter) {
+    if (filter === "all") return true;
+    const msgs = turnEv.messages || [];
+    if (filter === "tools") {
+      return msgs.some((m) => (m.tool_calls && m.tool_calls.length > 0) || m.role === "tool");
+    }
+    if (filter === "errors") {
+      return msgs.some((m) => isErrorToolText(m.content));
+    }
+    return true;
+  }
+
+  function renderActivityFeed() {
+    if (!els.activityFeed) return;
+    const feed = els.activityFeed;
+    feed.replaceChildren();
+
+    const filtered = state.activityTurns.filter((t) => turnMatchesFilter(t, state.activityFilter));
+    if (filtered.length === 0 && !state.activityDone) {
+      const msg = state.activityTurns.length === 0
+        ? (state.activityMeta && state.activityMeta.mode === "status-only"
+            ? "Waiting for task progress or completion transcript…"
+            : "Waiting for agent turns…")
+        : "No turns match the selected filter.";
+      feed.appendChild(el("div", { class: "muted activity-empty", text: msg }));
+      return;
+    }
+
+    for (const turnEv of filtered) {
+      feed.appendChild(renderTurnCard(turnEv));
+    }
+
+    if (state.activityDone) {
+      const d = state.activityDone;
+      const ok = d.phase === "Succeeded" && d.verdict !== "NO-GO" && d.verdict !== "GATE-FAIL" && d.verdict !== "ERROR";
+      const doneCard = el(
+        "div",
+        { class: "activity-done-card " + (ok ? "activity-done-ok" : "activity-done-err") },
+        el(
+          "div",
+          { class: "card-meta" },
+          el("strong", { text: "Final Outcome · " + (d.verdict || d.phase || "Done") }),
+          el("span", { class: "muted", text: d.turnCount ? d.turnCount + " turns" + (d.truncated ? " (truncated)" : "") : "" })
+        ),
+        d.summary ? el("div", { class: "activity-done-summary", text: d.summary }) : null,
+        d.transcriptRef ? el("div", { class: "muted activity-transcript-ref", text: "Transcript ConfigMap: " + d.transcriptRef }) : null
+      );
+      feed.appendChild(doneCard);
+    }
+
+    if (state.activityAutoScroll) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }
+
+  function renderTurnCard(turnEv) {
+    const msgs = turnEv.messages || [];
+    const timeStr = turnEv.at ? new Date(turnEv.at).toLocaleTimeString() : "";
+    const card = el(
+      "div",
+      { class: "turn-card" },
+      el(
+        "div",
+        { class: "turn-card-header" },
+        el("span", { class: "turn-badge", text: "Turn " + turnEv.turn }),
+        timeStr ? el("span", { class: "muted", text: timeStr }) : null
+      )
+    );
+
+    const toolResultsById = new Map();
+    for (const m of msgs) {
+      if (m.role === "tool" && m.tool_call_id) {
+        toolResultsById.set(m.tool_call_id, m);
+      }
+    }
+    const renderedToolResults = new Set();
+
+    for (const m of msgs) {
+      if (m.role === "assistant") {
+        if (m.reasoning_content && m.reasoning_content.trim()) {
+          const rLen = m.reasoning_content.trim().length;
+          card.appendChild(
+            el(
+              "details",
+              { class: "turn-reasoning" },
+              el("summary", { text: "Reasoning (" + rLen + " chars)" }),
+              el("pre", { class: "turn-pre turn-pre-reasoning", text: m.reasoning_content.trim() })
+            )
+          );
+        }
+        if (m.content && m.content.trim()) {
+          card.appendChild(el("div", { class: "turn-assistant-text", text: m.content.trim() }));
+        }
+        if (m.tool_calls && m.tool_calls.length > 0) {
+          for (const tc of m.tool_calls) {
+            const fnName = (tc.function && tc.function.name) || "tool";
+            const fnArgs = (tc.function && tc.function.arguments) || "";
+            const res = tc.id ? toolResultsById.get(tc.id) : null;
+            if (res && tc.id) renderedToolResults.add(tc.id);
+            const hasErr = res && isErrorToolText(res.content);
+            const details = el(
+              "details",
+              { class: hasErr ? "turn-tool turn-tool-err" : "turn-tool" },
+              el(
+                "summary",
+                { class: "turn-tool-summary" },
+                el("span", { class: "turn-tool-name", text: fnName }),
+                el("span", { class: "turn-tool-arg-preview", text: summarizeToolArgs(fnName, fnArgs) })
+              )
+            );
+            if (fnArgs) {
+              details.appendChild(el("pre", { class: "turn-pre", text: fnArgs }));
+            }
+            if (res && res.content) {
+              details.appendChild(el("div", { class: "turn-tool-out-label", text: "Output" }));
+              details.appendChild(el("pre", { class: "turn-pre turn-pre-out", text: res.content }));
+            }
+            card.appendChild(details);
+          }
+        }
+      } else if (m.role === "tool") {
+        if (m.tool_call_id && renderedToolResults.has(m.tool_call_id)) continue;
+        const hasErr = isErrorToolText(m.content);
+        card.appendChild(
+          el(
+            "details",
+            { class: hasErr ? "turn-tool turn-tool-err" : "turn-tool" },
+            el(
+              "summary",
+              { class: "turn-tool-summary" },
+              el("span", { class: "turn-tool-name", text: m.name || "tool_result" }),
+              el("span", { class: "turn-tool-arg-preview", text: (m.content || "").slice(0, 80) })
+            ),
+            el("pre", { class: "turn-pre turn-pre-out", text: m.content || "" })
+          )
+        );
+      } else if (m.content && m.content.trim()) {
+        card.appendChild(
+          el("div", { class: "turn-system-note", text: "[" + m.role + "] " + m.content.trim() })
+        );
+      }
+    }
+    return card;
+  }
+
   els.inboxToggle.addEventListener("click", () => {
+    closeActivityDrawer();
     els.drawer.classList.toggle("hidden");
   });
   els.drawerClose.addEventListener("click", () => {
     els.drawer.classList.add("hidden");
   });
+  if (els.activityClose) {
+    els.activityClose.addEventListener("click", closeActivityDrawer);
+  }
+  if (els.activityFilters) {
+    els.activityFilters.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-filter]");
+      if (!btn) return;
+      state.activityFilter = btn.dataset.filter || "all";
+      for (const b of els.activityFilters.querySelectorAll("button[data-filter]")) {
+        b.classList.toggle("active", b === btn);
+      }
+      renderActivityFeed();
+    });
+  }
+  if (els.activityAutoScroll) {
+    els.activityAutoScroll.addEventListener("change", () => {
+      state.activityAutoScroll = els.activityAutoScroll.checked;
+      if (state.activityAutoScroll && els.activityFeed) {
+        els.activityFeed.scrollTop = els.activityFeed.scrollHeight;
+      }
+    });
+  }
+  if (els.activityFeed) {
+    els.activityFeed.addEventListener("scroll", () => {
+      const f = els.activityFeed;
+      const nearBottom = f.scrollHeight - f.scrollTop - f.clientHeight < 48;
+      if (!nearBottom && state.activityAutoScroll) {
+        state.activityAutoScroll = false;
+        if (els.activityAutoScroll) els.activityAutoScroll.checked = false;
+      }
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeActivityDrawer();
+      els.drawer.classList.add("hidden");
+    }
+  });
+
+  if (els.newInitBtn) {
+    els.newInitBtn.addEventListener("click", openInitiativeModal);
+  }
+  if (els.initCancelBtn) {
+    els.initCancelBtn.addEventListener("click", () => {
+      els.initModal.classList.add("hidden");
+    });
+  }
+  if (els.initForm) {
+    els.initForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      els.initError.classList.add("hidden");
+      const constraints = els.initConstraints.value
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      try {
+        const res = await apiFetch("/api/initiatives", {
+          method: "POST",
+          body: JSON.stringify({
+            board: els.initBoard.value,
+            title: els.initTitle.value.trim(),
+            goal: els.initGoal.value.trim(),
+            constraints,
+            requirePRDApproval: els.initRequirePRD.checked,
+          }),
+        });
+        els.initForm.reset();
+        els.initRequirePRD.checked = true;
+        els.initModal.classList.add("hidden");
+        toast("Launched Initiative " + res.initiative);
+      } catch (err) {
+        els.initError.textContent = err.message;
+        els.initError.classList.remove("hidden");
+      }
+    });
+  }
 
   els.logoutBtn.addEventListener("click", async () => {
     try {

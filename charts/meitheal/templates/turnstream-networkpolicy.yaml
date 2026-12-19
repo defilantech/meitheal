@@ -1,0 +1,24 @@
+{{- if and .Values.board.enabled .Values.board.turnStream.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "meitheal.fullname" . }}-agent-turnstream
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent
+      app.kubernetes.io/part-of: meitheal
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "meitheal.board.labels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ default 8082 .Values.board.turnStream.port }}
+{{- end }}

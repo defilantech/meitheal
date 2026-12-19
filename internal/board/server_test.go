@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -480,5 +481,219 @@ func TestSSEEventsStreamInitialAndCoalescedUpdate(t *testing.T) {
 	second := readEvent()
 	if err := json.Unmarshal([]byte(second), &snap); err != nil {
 		t.Fatalf("invalid second SSE snapshot: %v", err)
+	}
+}
+
+func TestProjectAgentsNilProviderConfig(t *testing.T) {
+	agents := projectAgents([]meithealv1alpha1.Agent{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "local-verifier"},
+			Spec: meithealv1alpha1.AgentSpec{
+				Role:     meithealv1alpha1.AgentRoleVerifier,
+				Provider: meithealv1alpha1.AgentProviderLocal,
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "local-coder"},
+			Spec: meithealv1alpha1.AgentSpec{
+				Role:     meithealv1alpha1.AgentRoleCoder,
+				Provider: meithealv1alpha1.AgentProviderLocal,
+				Model:    "qwen4-35b-a3b",
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "proxy-coder"},
+			Spec: meithealv1alpha1.AgentSpec{
+				Role:     meithealv1alpha1.AgentRoleCoder,
+				Provider: meithealv1alpha1.AgentProviderCloudProxy,
+				Model:    "fallback-label",
+				ProviderConfig: &meithealv1alpha1.ProviderConfig{
+					BaseURL: "http://meitheal-org-router-proxy.default.svc.cluster.local:8080/v1",
+					Model:   "coder",
+				},
+			},
+		},
+	})
+	if len(agents) != 3 {
+		t.Fatalf("expected 3 agents, got %d", len(agents))
+	}
+	if agents[0].Name != "local-coder" || agents[0].Model != "qwen4-35b-a3b" {
+		t.Fatalf("unexpected local-coder projection: %+v", agents[0])
+	}
+	if agents[1].Name != "local-verifier" || agents[1].Model != "" {
+		t.Fatalf("unexpected local-verifier projection: %+v", agents[1])
+	}
+	if agents[2].Name != "proxy-coder" || agents[2].Model != "coder" {
+		t.Fatalf("unexpected proxy-coder projection: %+v", agents[2])
+	}
+}
+
+func TestCreateAndPauseInitiativeAPI(t *testing.T) {
+	board := &meithealv1alpha1.RepositoryBoard{
+		ObjectMeta: metav1.ObjectMeta{Name: "socair", Namespace: "meitheal-system"},
+		Spec: meithealv1alpha1.RepositoryBoardSpec{
+			Repo: "defilantech/socair",
+		},
+	}
+	srv, cl := newBoardTestServer(t, AuthConfig{
+		Mode:        AuthModeProxy,
+		ProxyHeader: "X-Forwarded-Preferred-Username",
+	}, board)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Create Initiative via POST /api/initiatives.
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/initiatives", strings.NewReader(`{
+		"board":"socair",
+		"title":"Air-gapped OCI export",
+		"goal":"Export and verify bundles offline",
+		"constraints":["Zero network calls"]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Forwarded-Preferred-Username", "chris")
+	req.Header.Set("Origin", ts.URL)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 201 Created, got %d: %s", resp.StatusCode, string(body))
+	}
+	var created struct {
+		Initiative string `json:"initiative"`
+		Board      string `json:"board"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Initiative == "" || created.Board != "socair" {
+		t.Fatalf("unexpected create response: %+v", created)
+	}
+
+	// Verify Initiative appears in GET /api/board snapshot.
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/board", nil)
+	getReq.Header.Set("X-Forwarded-Preferred-Username", "chris")
+	getResp, err := ts.Client().Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	var snap BoardSnapshot
+	if err := json.NewDecoder(getResp.Body).Decode(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Initiatives) != 1 || snap.Initiatives[0].Title != "Air-gapped OCI export" {
+		t.Fatalf("expected 1 projected initiative, got %+v", snap.Initiatives)
+	}
+
+	// Pause Initiative via POST /api/initiatives/{name}/pause.
+	pauseReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/initiatives/"+created.Initiative+"/pause", strings.NewReader("{}"))
+	pauseReq.Header.Set("X-Forwarded-Preferred-Username", "chris")
+	pauseReq.Header.Set("Origin", ts.URL)
+	pauseResp, err := ts.Client().Do(pauseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pauseResp.Body.Close()
+	if pauseResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on pause, got %d", pauseResp.StatusCode)
+	}
+
+	var stored meithealv1alpha1.Initiative
+	if err := cl.Get(context.Background(), types.NamespacedName{Name: created.Initiative, Namespace: "meitheal-system"}, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Spec.Paused {
+		t.Fatal("expected stored Initiative spec.paused=true")
+	}
+}
+
+func TestProjectLLMKubeFleet_FiltersToWiredAndAttributesLiveJobs(t *testing.T) {
+	router := LLMKubeService{
+		Kind:  "ModelRouter",
+		Name:  "meitheal-org",
+		Ready: true,
+		Phase: "Ready",
+		routerBackends: map[string]string{
+			"pm-qwen4-dluth":      "qwen4-35b-a3b-dluth",
+			"planner-dsv41-dluth": "dsv41-1214-dluth",
+		},
+		routerRules: []llmkubeRouterRule{
+			{models: []string{"pm"}, backends: []string{"pm-qwen4-dluth"}},
+			{models: []string{"coder"}, backends: []string{"planner-dsv41-dluth", "pm-qwen4-dluth"}},
+		},
+		routerHealthy: map[string]bool{
+			"pm-qwen4-dluth":      true,
+			"planner-dsv41-dluth": true,
+		},
+	}
+	raw := []LLMKubeService{
+		router,
+		{Kind: "InferenceService", Name: "qwen4-35b-a3b-dluth", Ready: true, Phase: "Ready"},
+		{Kind: "InferenceService", Name: "dsv41-1214-dluth", Ready: true, Phase: "Ready"},
+		{Kind: "InferenceService", Name: "old-bench-stopped", Ready: false, Phase: "Stopped"},
+		{Kind: "InferenceService", Name: "unused-ready-demo", Ready: true, Phase: "Ready"},
+	}
+	agents := []meithealv1alpha1.Agent{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "org-pm"},
+			Spec: meithealv1alpha1.AgentSpec{
+				Role: meithealv1alpha1.AgentRoleProductManager,
+				ProviderConfig: &meithealv1alpha1.ProviderConfig{
+					BaseURL: "http://meitheal-org-router-proxy.default.svc.cluster.local:8080/v1",
+					Model:   "pm",
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "org-coder"},
+			Spec: meithealv1alpha1.AgentSpec{
+				Role: meithealv1alpha1.AgentRoleCoder,
+				ProviderConfig: &meithealv1alpha1.ProviderConfig{
+					BaseURL: "http://meitheal-org-router-proxy.default.svc.cluster.local:8080/v1",
+					Model:   "coder",
+				},
+			},
+		},
+	}
+	tasks := []meithealv1alpha1.AgenticTask{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "socair-story-1-code-manifests"},
+			Spec: meithealv1alpha1.AgenticTaskSpec{
+				AgentRef: &corev1.LocalObjectReference{Name: "org-coder"},
+			},
+			Status: meithealv1alpha1.AgenticTaskStatus{
+				Phase: meithealv1alpha1.AgenticTaskPhaseRunning,
+			},
+		},
+	}
+
+	got := projectLLMKubeFleet(raw, agents, tasks)
+	if len(got) != 3 {
+		t.Fatalf("expected only 3 wired services (router + 2 backends), got %d: %+v", len(got), got)
+	}
+	byName := make(map[string]LLMKubeService, len(got))
+	for _, s := range got {
+		byName[s.Name] = s
+	}
+	if _, leaked := byName["old-bench-stopped"]; leaked {
+		t.Fatal("stale stopped benchmark service must be filtered out")
+	}
+	if _, leaked := byName["unused-ready-demo"]; leaked {
+		t.Fatal("unreferenced ready service must be filtered out when agents are wired")
+	}
+	dsv := byName["dsv41-1214-dluth"]
+	if len(dsv.ActiveJobs) != 1 || dsv.ActiveJobs[0].TaskName != "socair-story-1-code-manifests" {
+		t.Fatalf("expected live coder task attributed to dsv41-1214-dluth, got %+v", dsv.ActiveJobs)
+	}
+	if len(byName["meitheal-org"].ActiveJobs) != 1 {
+		t.Fatalf("expected live job also attributed to ModelRouter/meitheal-org, got %+v", byName["meitheal-org"].ActiveJobs)
+	}
+	if len(byName["qwen4-35b-a3b-dluth"].ActiveJobs) != 0 {
+		t.Fatalf("idle qwen4 service should have 0 active jobs, got %+v", byName["qwen4-35b-a3b-dluth"].ActiveJobs)
 	}
 }

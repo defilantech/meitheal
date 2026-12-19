@@ -698,6 +698,14 @@ board:
   networkPolicy:
     enabled: true
     ingressFrom: []
+  # turnStream configures the read-only live agent activity stream proxy.
+  turnStream:
+    port: 8082
+    existingSecret: ""
+    secretKey: token
+    networkPolicy:
+      enabled: false
+  nodeSelector: {}
   resources:
     requests:
       cpu: 50m
@@ -705,3 +713,22 @@ board:
     limits:
       cpu: 500m
       memory: 256Mi
+
+# Sandbox isolation for ephemeral coder Jobs (app.kubernetes.io/name=meitheal-coder)
+# and verification gate Jobs (app.kubernetes.io/name=meitheal-gate).
+sandbox:
+  networkPolicy:
+    # Opt-in by default so clusters without a NetworkPolicy-enforcing CNI or
+    # with custom API server CIDRs configure apiServerCIDRs explicitly before
+    # enabling.
+    enabled: false
+    # Namespaces where LLMKube ModelRouter / InferenceService endpoints run.
+    inferenceNamespaces:
+      - default
+    # Kubernetes API server CIDRs (e.g. ["10.152.183.1/32", "192.168.1.21/32"]).
+    apiServerCIDRs: []
+    # Allow public HTTPS (GitHub, Go/Cargo registries) while blocking RFC1918
+    # lateral traffic to internal cluster/LAN services.
+    allowPublicHTTPS: true
+    # Optional raw Kubernetes NetworkPolicyEgressRule entries.
+    extraEgress: []

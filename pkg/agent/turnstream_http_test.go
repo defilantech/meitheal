@@ -122,3 +122,96 @@ func TestTurnStreamHandler_ClientDisconnectUnsubscribes(t *testing.T) {
 	}
 	t.Errorf("subscriber still registered after disconnect: count = %d", s.SubscriberCount())
 }
+
+func TestTurnStreamHandler_AuthMethodTaskFilterAndRedaction(t *testing.T) {
+	s := NewTurnStream(8)
+	s.BeginTask("meitheal-system/task-a")
+	s.PublishForTask("meitheal-system/task-a", 1, []oai.Message{{
+		Role:    oai.RoleTool,
+		Content: "old task turn should not bleed",
+	}})
+	s.BeginTask("meitheal-system/task-b")
+	s.PublishForTask("meitheal-system/task-b", 1, []oai.Message{{ //nolint:gosec // G101: synthetic redaction fixture
+		Role:             oai.RoleAssistant,
+		ReasoningContent: "header Authorization: Bearer supersecretvalue1234",
+		Content:          "clone https://x-access-token:ghs_1234567890abcdefghij123456@github.com/org/repo.git",
+		ToolCalls: []oai.ToolCall{{Function: oai.ToolCallFunction{
+			Name:      "bash",
+			Arguments: `{"cmd":"echo github_pat_1234567890_abcdefghijklmnop"}`,
+		}}},
+	}})
+
+	srv := httptest.NewServer(s.HandlerWithAuth("stream-secret-token"))
+	defer srv.Close()
+
+	// POST must be rejected (read-only surface).
+	postReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL, nil)
+	postReq.Header.Set("Authorization", "Bearer stream-secret-token")
+	postResp, err := http.DefaultClient.Do(postReq)
+	if err != nil {
+		t.Fatalf("POST connect: %v", err)
+	}
+	_ = postResp.Body.Close()
+	if postResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST status = %d, want 405", postResp.StatusCode)
+	}
+
+	// Missing or wrong bearer token must be rejected with 401.
+	unauthReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth connect: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("missing token status = %d, want 401", unauthResp.StatusCode)
+	}
+
+	// Authorized GET with ?task=meitheal-system/task-b receives redacted task-b turn only.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"?task=meitheal-system/task-b", nil)
+	req.Header.Set("Authorization", "Bearer stream-secret-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("auth connect: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authorized GET status = %d, want 200", resp.StatusCode)
+	}
+
+	ev := readEvent(t, bufio.NewReader(resp.Body))
+	if ev.TaskKey != "meitheal-system/task-b" {
+		t.Errorf("TaskKey = %q, want meitheal-system/task-b", ev.TaskKey)
+	}
+	msg := ev.Messages[0]
+	for _, leaked := range []string{"supersecretvalue1234", "ghs_1234567890", "github_pat_1234567890"} {
+		if strings.Contains(msg.Content, leaked) ||
+			strings.Contains(msg.ReasoningContent, leaked) ||
+			strings.Contains(msg.ToolCalls[0].Function.Arguments, leaked) {
+			t.Errorf("secret %q leaked in stream message: %+v", leaked, msg)
+		}
+	}
+	if !strings.Contains(msg.Content, "[REDACTED]") || !strings.Contains(msg.ReasoningContent, "[REDACTED]") {
+		t.Errorf("expected [REDACTED] markers in scrubbed message: %+v", msg)
+	}
+}
+
+func TestValidateTurnStreamBind(t *testing.T) {
+	if err := ValidateTurnStreamBind("127.0.0.1:8082", ""); err != nil {
+		t.Errorf("loopback without token should be allowed: %v", err)
+	}
+	if err := ValidateTurnStreamBind("0", ""); err != nil {
+		t.Errorf("disabled stream should be allowed: %v", err)
+	}
+	if err := ValidateTurnStreamBind("0.0.0.0:8082", ""); err == nil {
+		t.Errorf("non-loopback without token must be rejected")
+	}
+	if err := ValidateTurnStreamBind(":8082", ""); err == nil {
+		t.Errorf("wildcard :8082 without token must be rejected")
+	}
+	if err := ValidateTurnStreamBind("0.0.0.0:8082", "secret-tok"); err != nil {
+		t.Errorf("non-loopback with token should be allowed: %v", err)
+	}
+}

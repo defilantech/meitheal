@@ -24,6 +24,7 @@ rules:
     resources:
       - workloads
       - decisions
+      - initiatives
     verbs: ["get", "list", "watch", "create", "patch"]
   - apiGroups: ["meitheal.dev"]
     resources:
@@ -32,6 +33,13 @@ rules:
       - agents
       - fleetnodes
     verbs: ["get", "list", "watch"]
+  # Read-only Pod IP discovery (for live TurnStream proxy) and Transcript
+  # ConfigMap replay for finished tasks. Still zero access to Secrets.
+  - apiGroups: [""]
+    resources:
+      - pods
+      - configmaps
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
