@@ -149,7 +149,7 @@ func WriteTranscript(
 			Name:      transcriptName(task),
 			Namespace: task.Namespace,
 			Labels: map[string]string{
-				"meitheal.dev/transcript-of": task.Name,
+				"meitheal.dev/transcript-of": audit.SafeLabelValue(task.Name),
 				"app.kubernetes.io/part-of":  "meitheal",
 				audit.TranscriptLabel:        "true",
 			},

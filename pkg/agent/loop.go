@@ -46,10 +46,13 @@ type ToolResult struct {
 	// Terminal is true only for submit_result. The loop stops after the
 	// current turn's tool calls finish executing.
 	Terminal bool
-	// Verdict, Summary, CommitMessage, Extra carry the submit_result
-	// envelope; meaningful only when Terminal is true.
+	// Verdict, Summary, RawSummary, CommitMessage, Extra carry the submit_result
+	// envelope; meaningful only when Terminal is true. RawSummary preserves the
+	// untruncated summary before MaxSubmitSummaryLen capping so structured-text
+	// consumers (such as planner YAML SlicePlans) are not truncated.
 	Verdict       string
 	Summary       string
+	RawSummary    string
 	CommitMessage string
 	Extra         map[string]any
 }
