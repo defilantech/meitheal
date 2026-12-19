@@ -109,6 +109,28 @@ type RepositoryBoardDefaults struct {
 	// VerdictPolicy controls which work classes a coder GO may self-certify.
 	// +optional
 	VerdictPolicy *VerdictPolicy `json:"verdictPolicy,omitempty"`
+
+	// PMAgentRef names the default Product Manager Agent for Initiatives targeting
+	// this board.
+	// +optional
+	PMAgentRef *corev1.LocalObjectReference `json:"pmAgentRef,omitempty"`
+
+	// ResearcherAgentRef optionally names the default Researcher Agent for
+	// Initiatives targeting this board.
+	// +optional
+	ResearcherAgentRef *corev1.LocalObjectReference `json:"researcherAgentRef,omitempty"`
+
+	// QAAgentRef optionally names the default behavioral QA Agent for
+	// Initiatives targeting this board.
+	// +optional
+	QAAgentRef *corev1.LocalObjectReference `json:"qaAgentRef,omitempty"`
+
+	// MaxConcurrentWorkloads caps parallel Workloads dispatched by Initiatives
+	// on this board (further constrained by disjoint ownedPaths).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=16
+	// +optional
+	MaxConcurrentWorkloads *int32 `json:"maxConcurrentWorkloads,omitempty"`
 }
 
 // RepositoryBoardSync configures ETag-cached GitHub issue and pull request

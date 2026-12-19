@@ -168,6 +168,14 @@ spec:
                         type: string
                     type: object
                     x-kubernetes-map-type: atomic
+                  maxConcurrentWorkloads:
+                    description: |-
+                      MaxConcurrentWorkloads caps parallel Workloads dispatched by Initiatives
+                      on this board (further constrained by disjoint ownedPaths).
+                    format: int32
+                    maximum: 16
+                    minimum: 1
+                    type: integer
                   maxReviewIterations:
                     description: MaxReviewIterations caps review-fix cycles per Workload
                       (nil uses Workload default).
@@ -181,6 +189,38 @@ spec:
                   plannerAgentRef:
                     description: PlannerAgentRef names the default local planner Agent
                       (role=planner).
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  pmAgentRef:
+                    description: |-
+                      PMAgentRef names the default Product Manager Agent for Initiatives targeting
+                      this board.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  qaAgentRef:
+                    description: |-
+                      QAAgentRef optionally names the default behavioral QA Agent for
+                      Initiatives targeting this board.
                     properties:
                       name:
                         default: ""
@@ -213,6 +253,22 @@ spec:
                       RequirePlanApproval pauses newly created Workloads in Phase=Planned for
                       human approval via a plan-approval Decision. Nil defaults to true.
                     type: boolean
+                  researcherAgentRef:
+                    description: |-
+                      ResearcherAgentRef optionally names the default Researcher Agent for
+                      Initiatives targeting this board.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
                   reviewerAgentRefs:
                     description: ReviewerAgentRefs lists the default reviewer Agents.
                     items:

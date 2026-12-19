@@ -290,8 +290,13 @@ func (e *NativeAgentLoopExecutor) finalizePlanTaskResult(
 		return r
 	}
 
+	rawPlanText := loopRes.Terminal.RawSummary
+	if rawPlanText == "" {
+		rawPlanText = loopRes.Terminal.Summary
+	}
+
 	// If the model explicitly signaled UNSLICEABLE or non-GO, surface it cleanly.
-	if reason, ok := findUnsliceableReason(loopRes.Terminal.Summary); ok {
+	if reason, ok := findUnsliceableReason(rawPlanText); ok {
 		extra := baseExtra()
 		extra[planExtraKeyUnsliceable] = reason
 		return makeRes(meithealv1alpha1.AgenticTaskVerdictNoGo, unsliceablePrefix+" "+reason, extra)
@@ -334,7 +339,7 @@ func (e *NativeAgentLoopExecutor) finalizePlanTaskResult(
 		}
 	}
 
-	spec, unsliceable, err := ParsePlannerOutput(loopRes.Terminal.Summary)
+	spec, unsliceable, err := ParsePlannerOutput(rawPlanText)
 	if unsliceable != "" {
 		extra := baseExtra()
 		extra[planExtraKeyUnsliceable] = unsliceable

@@ -153,3 +153,27 @@ func TestSubmitResult_ExtraConcernsListKeptAndMerged(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitResult_PreservesRawSummaryBeyondCap(t *testing.T) {
+	longPlan := "contract: |\n  " + strings.Repeat("A detailed contract line. ", 20) +
+		"\nslices:\n  - name: manifests\n    files:\n      - policies/a.yaml\n    task: Add policy.\n"
+	args, err := json.Marshal(map[string]any{
+		"verdict":        "GO",
+		"summary":        longPlan,
+		"commit_message": "plan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := SubmitResultTool{}.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Summary) > MaxSubmitSummaryLen {
+		t.Fatalf("Summary should stay capped at %d bytes, got %d", MaxSubmitSummaryLen, len(res.Summary))
+	}
+	if res.RawSummary != longPlan {
+		t.Fatalf("RawSummary must preserve full untruncated plan (%d bytes), got %d",
+			len(longPlan), len(res.RawSummary))
+	}
+}

@@ -206,8 +206,9 @@ func main() {
 		installRoot       string
 
 		// Live turn streaming
-		turnStreamAddr     string
-		turnStreamCapacity int
+		turnStreamAddr      string
+		turnStreamCapacity  int
+		turnStreamTokenFile string
 	)
 
 	flag.StringVar(&fleetNodeName, "fleet-node-name", "",
@@ -274,6 +275,9 @@ func main() {
 			"transcript. \"0\" disables it.")
 	flag.IntVar(&turnStreamCapacity, "turn-stream-replay-turns", 64,
 		"How many recent turns the stream replays to a viewer that attaches mid-run.")
+	flag.StringVar(&turnStreamTokenFile, "turn-stream-token-file", "",
+		"Optional path to a bearer token file protecting GET /stream (overrides MEITHEAL_TURN_STREAM_TOKEN). "+
+			"Required when --turn-stream-bind-address binds off loopback.")
 
 	// M3 Phase F: default flipped to native. The stub executor is
 	// kept around for development + tests, but production meitheal-
@@ -510,6 +514,12 @@ func main() {
 	// separate coder Job pod via `run-task`, whose executor is built in
 	// RunTask and has no stream: streaming that path needs per-Job discovery
 	// and is deliberately out of scope here.
+	turnStreamToken, err := resolveTurnStreamToken(turnStreamAddr, turnStreamTokenFile)
+	if err != nil {
+		setupLog.Error(err, "invalid turn stream configuration")
+		os.Exit(1)
+	}
+
 	var turnStream *meithealagent.TurnStream
 	if turnStreamAddr != "" && turnStreamAddr != "0" {
 		turnStream = meithealagent.NewTurnStream(turnStreamCapacity)
@@ -623,7 +633,11 @@ func main() {
 	// whole agent down, so a failure to listen is logged and swallowed --
 	// losing the view of a run is not a reason to stop doing the run.
 	g.Go(func() error {
-		srv := &meithealagent.TurnStreamServer{Addr: turnStreamAddr, Stream: turnStream}
+		srv := &meithealagent.TurnStreamServer{
+			Addr:      turnStreamAddr,
+			Stream:    turnStream,
+			AuthToken: turnStreamToken,
+		}
 		if err := srv.Start(gctx); err != nil {
 			setupLog.Error(err, "turn stream server stopped", "addr", turnStreamAddr)
 		}
@@ -783,6 +797,24 @@ func runTaskCommand(args []string) {
 	setupLog.Info("run-task completed",
 		"task", taskName, "namespace", namespace,
 		"verdict", res.Verdict, "branch", res.Branch, "commitSHA", res.CommitSHA)
+}
+
+// resolveTurnStreamToken loads the optional TurnStream bearer token (from
+// --turn-stream-token-file or MEITHEAL_TURN_STREAM_TOKEN) and validates the
+// bind address fails closed when off-loopback without auth.
+func resolveTurnStreamToken(addr, tokenFile string) (string, error) {
+	token := strings.TrimSpace(os.Getenv("MEITHEAL_TURN_STREAM_TOKEN"))
+	if tokenFile != "" {
+		b, err := os.ReadFile(tokenFile) //nolint:gosec // G304: explicit operator flag --turn-stream-token-file
+		if err != nil {
+			return "", fmt.Errorf("read --turn-stream-token-file %q: %w", tokenFile, err)
+		}
+		token = strings.TrimSpace(string(b))
+	}
+	if err := meithealagent.ValidateTurnStreamBind(addr, token); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // committerName resolves the git committer name, falling back to the

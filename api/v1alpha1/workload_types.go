@@ -394,6 +394,14 @@ type WorkloadSpec struct {
 	// that created or owns it.
 	// +optional
 	BoardRef *corev1.LocalObjectReference `json:"boardRef,omitempty"`
+
+	// InitiativeRef optionally links this Workload back to the owning Initiative CR.
+	// +optional
+	InitiativeRef *corev1.LocalObjectReference `json:"initiativeRef,omitempty"`
+
+	// QAAgentRef optionally names the behavioral QA Agent for this Workload.
+	// +optional
+	QAAgentRef *corev1.LocalObjectReference `json:"qaAgentRef,omitempty"`
 }
 
 // PipelineStep is one step in an explicit Workload pipeline. Each step

@@ -16,7 +16,7 @@ metadata:
   labels:
     {{- include "meitheal.operator.labels" . | nindent 4 }}
 rules:
-  # Meitheal CRs (the seven kinds the controllers reconcile).
+  # Meitheal CRs (the eight kinds the controllers reconcile).
   - apiGroups: ["meitheal.dev"]
     resources:
       - workloads
@@ -25,6 +25,7 @@ rules:
       - fleetnodes
       - decisions
       - repositoryboards
+      - initiatives
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["meitheal.dev"]
     resources:
@@ -34,6 +35,7 @@ rules:
       - fleetnodes/status
       - decisions/status
       - repositoryboards/status
+      - initiatives/status
     verbs: ["get", "update", "patch"]
   - apiGroups: ["meitheal.dev"]
     resources:
@@ -43,6 +45,7 @@ rules:
       - fleetnodes/finalizers
       - decisions/finalizers
       - repositoryboards/finalizers
+      - initiatives/finalizers
     verbs: ["update"]
   # AgentReleaseReconciler: full status management + approval gate.
   - apiGroups: ["meitheal.dev"]

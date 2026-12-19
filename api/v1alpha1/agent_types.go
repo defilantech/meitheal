@@ -23,9 +23,9 @@ import (
 )
 
 // AgentRole names the pipeline role this Agent fulfills. Free-form in
-// kubebuilder validation terms (an enum), but extensible: v0.2 may add
-// "judge" or "planner-helper" without breaking the v0.1 set.
-// +kubebuilder:validation:Enum=coder;verifier;reviewer;planner
+// kubebuilder validation terms (an enum), extensible for full software-org
+// roles (PM, researcher, QA, release steward) alongside execution roles.
+// +kubebuilder:validation:Enum=coder;verifier;reviewer;planner;product-manager;researcher;qa;release-steward
 type AgentRole string
 
 const (
@@ -44,6 +44,18 @@ const (
 	// AgenticTasks. v0.1 (M6) uses a frontier model; the Agent shape is
 	// the same so future on-prem planners drop in unchanged.
 	AgentRolePlanner AgentRole = "planner"
+	// AgentRoleProductManager researches a high-level Initiative goal, drafts
+	// a structured PRD, parks product Decisions, and slices stories.
+	AgentRoleProductManager AgentRole = "product-manager"
+	// AgentRoleResearcher gathers repo and external context (e.g. via MCP) to
+	// inform a PM PRD or architectural decision.
+	AgentRoleResearcher AgentRole = "researcher"
+	// AgentRoleQA exercises built binaries or web UIs against Initiative
+	// acceptance criteria after deterministic unit/lint gates pass.
+	AgentRoleQA AgentRole = "qa"
+	// AgentRoleReleaseSteward verifies PR hygiene, rebases, and prepares
+	// release notes for human sign-off.
+	AgentRoleReleaseSteward AgentRole = "release-steward"
 )
 
 // AgentProvider names the model-serving backend the executor dispatches

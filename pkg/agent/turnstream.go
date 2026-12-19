@@ -4,11 +4,15 @@ import (
 	"sync"
 	"time"
 
+	meithealv1alpha1 "github.com/defilantech/meitheal/api/v1alpha1"
 	"github.com/defilantech/meitheal/pkg/agent/oai"
 )
 
 // TurnEvent is one completed turn, as it happened.
 type TurnEvent struct {
+	// TaskKey identifies the AgenticTask (<namespace>/<name>) that produced
+	// this turn, so subscribers filtering by ?task= never see cross-task bleed.
+	TaskKey string `json:"taskKey,omitempty"`
 	// Turn is the 1-based turn number this event completes.
 	Turn int `json:"turn"`
 	// Messages are the transcript entries appended during this turn: the
@@ -34,6 +38,8 @@ type TurnEvent struct {
 // wiring unconditional even when streaming is disabled.
 type TurnStream struct {
 	mu sync.Mutex
+	// currentTask is the <namespace>/<name> key of the run occupying ring.
+	currentTask string
 	// ring holds the most recent events, oldest first, capped at capacity.
 	ring     []TurnEvent
 	capacity int
@@ -42,15 +48,17 @@ type TurnStream struct {
 
 // ProgressEvent is live-only; it never occupies completed-turn replay capacity.
 type ProgressEvent struct {
-	Turn int `json:"turn"`
+	TaskKey string `json:"taskKey,omitempty"`
+	Turn    int    `json:"turn"`
 	oai.Progress
 	At time.Time `json:"at"`
 }
 
 type subscriber struct {
-	progress chan ProgressEvent
-	ch       chan TurnEvent
-	once     sync.Once
+	taskFilter string
+	progress   chan ProgressEvent
+	ch         chan TurnEvent
+	once       sync.Once
 }
 
 // NewTurnStream returns a stream retaining the last capacity turns for replay.
@@ -65,6 +73,18 @@ func NewTurnStream(capacity int) *TurnStream {
 	}
 }
 
+// BeginTask resets the replay ring buffer for a new task execution so a late
+// viewer attaching to Task B never replays buffered turns from a prior Task A.
+func (s *TurnStream) BeginTask(taskKey string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.currentTask = taskKey
+	s.ring = s.ring[:0]
+}
+
 // Publish records a completed turn and delivers it to current subscribers.
 //
 // NEVER BLOCKS. It runs on the loop's own goroutine via LoopConfig.OnTurn, so
@@ -72,17 +92,27 @@ func NewTurnStream(capacity int) *TurnStream {
 // full misses the event rather than holding up the agent; the replay buffer
 // means a viewer that reconnects still catches up.
 func (s *TurnStream) Publish(turn int, msgs []oai.Message) {
+	s.PublishForTask("", turn, msgs)
+}
+
+// PublishForTask records a completed turn tagged with taskKey (falling back to
+// the stream's currentTask when empty), redacting secrets before storage and
+// fan-out.
+func (s *TurnStream) PublishForTask(taskKey string, turn int, msgs []oai.Message) {
 	if s == nil {
 		return
 	}
-	// Copy: the loop hands us a slice of its live transcript, which it keeps
-	// appending to. Retaining that slice would alias a growing backing array.
-	cp := make([]oai.Message, len(msgs))
-	copy(cp, msgs)
-	ev := TurnEvent{Turn: turn, Messages: cp, At: time.Now()}
+	// Deep copy + secret redaction: the loop hands us a slice of its live
+	// transcript, which it keeps appending to.
+	cp := redactMessages(msgs)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if taskKey == "" {
+		taskKey = s.currentTask
+	}
+	ev := TurnEvent{TaskKey: taskKey, Turn: turn, Messages: cp, At: time.Now()}
 
 	if len(s.ring) == s.capacity {
 		s.ring = append(s.ring[:0], s.ring[1:]...)
@@ -90,6 +120,9 @@ func (s *TurnStream) Publish(turn int, msgs []oai.Message) {
 	s.ring = append(s.ring, ev)
 
 	for sub := range s.subs {
+		if sub.taskFilter != "" && ev.TaskKey != "" && sub.taskFilter != ev.TaskKey {
+			continue
+		}
 		// A completed turn supersedes its pending progress.
 		select {
 		case <-sub.progress:
@@ -121,6 +154,10 @@ func (s *TurnStream) Subscribe() (<-chan TurnEvent, func()) {
 }
 
 func (s *TurnStream) subscribe(withProgress bool) (*subscriber, func()) {
+	return s.subscribeFiltered(withProgress, "")
+}
+
+func (s *TurnStream) subscribeFiltered(withProgress bool, taskFilter string) (*subscriber, func()) {
 	if s == nil {
 		ch := make(chan TurnEvent)
 		close(ch)
@@ -132,11 +169,17 @@ func (s *TurnStream) subscribe(withProgress bool) (*subscriber, func()) {
 
 	// Buffer the backlog plus headroom for live turns arriving while the
 	// consumer works through it.
-	sub := &subscriber{ch: make(chan TurnEvent, len(s.ring)+s.capacity)}
+	sub := &subscriber{
+		taskFilter: taskFilter,
+		ch:         make(chan TurnEvent, len(s.ring)+s.capacity),
+	}
 	if withProgress {
 		sub.progress = make(chan ProgressEvent, 1)
 	}
 	for _, ev := range s.ring {
+		if taskFilter != "" && ev.TaskKey != "" && ev.TaskKey != taskFilter {
+			continue
+		}
 		sub.ch <- ev
 	}
 	s.subs[sub] = struct{}{}
@@ -179,17 +222,50 @@ func (e *NativeAgentLoopExecutor) turnHook() func(int, []oai.Message) {
 	return e.Stream.PublishTurn
 }
 
+func streamTaskKey(task *meithealv1alpha1.AgenticTask) string {
+	if task == nil {
+		return ""
+	}
+	if task.Namespace == "" {
+		return task.Name
+	}
+	return task.Namespace + "/" + task.Name
+}
+
+func (e *NativeAgentLoopExecutor) turnHookForTask(task *meithealv1alpha1.AgenticTask) func(int, []oai.Message) {
+	if e.Stream == nil {
+		return nil
+	}
+	key := streamTaskKey(task)
+	e.Stream.BeginTask(key)
+	return func(turn int, msgs []oai.Message) {
+		e.Stream.PublishForTask(key, turn, msgs)
+	}
+}
+
 // PublishProgress keeps only the latest pending progress for each live viewer,
 // independently of completed turns. A slow viewer cannot stall generation.
 func (s *TurnStream) PublishProgress(turn int, progress oai.Progress) {
+	s.PublishProgressForTask("", turn, progress)
+}
+
+// PublishProgressForTask publishes an in-turn decode progress heartbeat scoped
+// to taskKey.
+func (s *TurnStream) PublishProgressForTask(taskKey string, turn int, progress oai.Progress) {
 	if s == nil {
 		return
 	}
-	ev := ProgressEvent{Turn: turn, Progress: progress, At: time.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if taskKey == "" {
+		taskKey = s.currentTask
+	}
+	ev := ProgressEvent{TaskKey: taskKey, Turn: turn, Progress: progress, At: time.Now()}
 	for sub := range s.subs {
 		if sub.progress == nil {
+			continue
+		}
+		if sub.taskFilter != "" && ev.TaskKey != "" && sub.taskFilter != ev.TaskKey {
 			continue
 		}
 		select {
@@ -206,4 +282,14 @@ func (e *NativeAgentLoopExecutor) progressHook() func(int, oai.Progress) {
 		return nil
 	}
 	return e.Stream.PublishProgress
+}
+
+func (e *NativeAgentLoopExecutor) progressHookForTask(task *meithealv1alpha1.AgenticTask) func(int, oai.Progress) {
+	if e.Stream == nil {
+		return nil
+	}
+	key := streamTaskKey(task)
+	return func(turn int, progress oai.Progress) {
+		e.Stream.PublishProgressForTask(key, turn, progress)
+	}
 }

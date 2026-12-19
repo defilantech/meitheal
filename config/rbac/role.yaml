@@ -25,6 +25,7 @@ rules:
   - agents
   - decisions
   - fleetnodes
+  - initiatives
   - repositoryboards
   - workloads
   verbs:
@@ -43,6 +44,7 @@ rules:
   - agents/finalizers
   - decisions/finalizers
   - fleetnodes/finalizers
+  - initiatives/finalizers
   - repositoryboards/finalizers
   - workloads/finalizers
   verbs:
@@ -55,6 +57,7 @@ rules:
   - agents/status
   - decisions/status
   - fleetnodes/status
+  - initiatives/status
   - repositoryboards/status
   - workloads/status
   verbs:

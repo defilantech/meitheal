@@ -210,6 +210,7 @@ func (SubmitResultTool) Execute(_ context.Context, args json.RawMessage) (*agent
 	if a.Summary == "" {
 		return nil, fmt.Errorf("submit_result: summary is required")
 	}
+	rawSummary := a.Summary
 	if len(a.Summary) > MaxSubmitSummaryLen {
 		a.Summary = truncateRuneSafe(a.Summary, MaxSubmitSummaryLen)
 	}
@@ -247,6 +248,7 @@ func (SubmitResultTool) Execute(_ context.Context, args json.RawMessage) (*agent
 		Terminal:      true,
 		Verdict:       a.Verdict,
 		Summary:       a.Summary,
+		RawSummary:    rawSummary,
 		CommitMessage: a.CommitMessage,
 		Extra:         a.Extra,
 		Output: map[string]any{

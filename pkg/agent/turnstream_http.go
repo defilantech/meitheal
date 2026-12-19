@@ -2,9 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -23,7 +27,27 @@ const turnStreamKeepalive = 30 * time.Second
 // SSE survives proxies without an upgrade dance, and `curl -N` is a first-class
 // client, which makes the endpoint useful before any UI exists.
 func (s *TurnStream) Handler() http.HandlerFunc {
+	return s.HandlerWithAuth("")
+}
+
+// HandlerWithAuth serves GET /stream with optional Bearer token enforcement
+// (constant-time comparison) and optional ?task=<ns>/<name> filtering.
+func (s *TurnStream) HandlerWithAuth(authToken string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if authToken != "" {
+			got := extractStreamBearerToken(r)
+			if subtle.ConstantTimeCompare([]byte(got), []byte(authToken)) != 1 {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="meitheal-turnstream"`)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -38,7 +62,8 @@ func (s *TurnStream) Handler() http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
 
-		sub, cancel := s.subscribe(true)
+		taskFilter := strings.TrimSpace(r.URL.Query().Get("task"))
+		sub, cancel := s.subscribeFiltered(true, taskFilter)
 		defer cancel()
 
 		ticker := time.NewTicker(turnStreamKeepalive)
@@ -97,6 +122,51 @@ type TurnStreamServer struct {
 	// the convention the metrics flag already uses.
 	Addr   string
 	Stream *TurnStream
+	// AuthToken, when non-empty, requires `Authorization: Bearer <token>` on
+	// every GET /stream request. Required whenever Addr binds off loopback.
+	AuthToken string
+}
+
+// ValidateTurnStreamBind refuses an unauthenticated non-loopback bind so full
+// agent transcripts are never exposed on pod or LAN networks without a token.
+func ValidateTurnStreamBind(addr, authToken string) error {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" || trimmed == "0" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid turn-stream bind address %q: %w", addr, err)
+	}
+	if isLoopbackHost(host) {
+		return nil
+	}
+	if strings.TrimSpace(authToken) == "" {
+		return fmt.Errorf(
+			"turn-stream bind %q is non-loopback and requires --turn-stream-token-file or MEITHEAL_TURN_STREAM_TOKEN",
+			addr,
+		)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func extractStreamBearerToken(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) < len("Bearer ") {
+		return ""
+	}
+	if !strings.EqualFold(auth[:7], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(auth[7:])
 }
 
 // NeedLeaderElection reports false: this serves the LOCAL agent's own run, so
@@ -109,9 +179,12 @@ func (srv *TurnStreamServer) Start(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
+	if err := ValidateTurnStreamBind(srv.Addr, srv.AuthToken); err != nil {
+		return err
+	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/stream", srv.Stream.Handler())
+	mux.HandleFunc("/stream", srv.Stream.HandlerWithAuth(srv.AuthToken))
 
 	h := &http.Server{
 		Addr:    srv.Addr,

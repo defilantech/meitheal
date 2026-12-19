@@ -17,6 +17,7 @@ limitations under the License.
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -50,10 +52,20 @@ const (
 
 // Server exposes the Meitheal Command Center HTTP API, SSE stream, and embedded UI.
 type Server struct {
-	Store     *Store
-	Broker    *EventBroker
-	Auth      AuthConfig
-	UIHandler http.Handler
+	Store        *Store
+	DirectReader client.Reader
+	Broker       *EventBroker
+	Auth         AuthConfig
+	UIHandler    http.Handler
+
+	// Live agent TurnStream proxy configuration.
+	TurnStreamToken        string
+	TurnStreamPort         int
+	MaxTaskStreamViewers   int
+	StreamEndpointResolver func(ctx context.Context, task *meithealv1alpha1.AgenticTask) (string, error)
+
+	streamMu    sync.Mutex
+	taskViewers map[string]int
 }
 
 // Handler builds the root http.Handler with open health probes and
@@ -83,7 +95,11 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/board", s.handleGetBoard)
 	api.HandleFunc("GET /api/events", s.handleEvents)
 	api.HandleFunc("GET /api/fleet", s.handleGetFleet)
+	api.HandleFunc("GET /api/tasks/{name}/stream", s.handleTaskStream)
 	api.HandleFunc("POST /api/boards/{board}/issues/{num}/plan", s.handleDispatchPlan)
+	api.HandleFunc("POST /api/initiatives", s.handleCreateInitiative)
+	api.HandleFunc("POST /api/initiatives/{name}/pause", s.handleSetInitiativePaused(true))
+	api.HandleFunc("POST /api/initiatives/{name}/resume", s.handleSetInitiativePaused(false))
 	api.HandleFunc("POST /api/decisions/{name}/answer", s.handleAnswerDecision)
 	api.HandleFunc("POST /api/workloads/{name}/cancel", s.handleCancelWorkload)
 	api.HandleFunc("POST /api/workloads/{name}/revise", s.handleReviseWorkload)
@@ -456,6 +472,131 @@ func (s *Server) handleReviseWorkload(w http.ResponseWriter, r *http.Request) {
 		"workload":    rev.Name,
 		"revisedFrom": orig.Name,
 	})
+}
+
+type createInitiativeRequest struct {
+	Board              string   `json:"board"`
+	Title              string   `json:"title"`
+	Goal               string   `json:"goal"`
+	Constraints        []string `json:"constraints,omitempty"`
+	RequirePRDApproval *bool    `json:"requirePRDApproval,omitempty"`
+}
+
+func (s *Server) handleCreateInitiative(w http.ResponseWriter, r *http.Request) {
+	if s.Auth.ReadOnly {
+		writeJSONError(w, http.StatusForbidden, "board server is running in --readonly mode")
+		return
+	}
+	var req createInitiativeRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.Board = strings.TrimSpace(req.Board)
+	req.Title = strings.TrimSpace(req.Title)
+	req.Goal = strings.TrimSpace(req.Goal)
+	if req.Board == "" || req.Title == "" || req.Goal == "" {
+		writeJSONError(w, http.StatusBadRequest, "board, title, and goal are required")
+		return
+	}
+
+	var board meithealv1alpha1.RepositoryBoard
+	boardKey := types.NamespacedName{Namespace: s.Store.Namespace, Name: req.Board}
+	if err := s.Store.Client.Get(r.Context(), boardKey, &board); err != nil {
+		if apierrors.IsNotFound(err) {
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("repository board %q not found", req.Board))
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	name := initiativeNameFor(req.Board, req.Title, s.Store.now())
+	initObj := &meithealv1alpha1.Initiative{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: s.Store.Namespace,
+			Labels: map[string]string{
+				boardLabelKey: board.Name,
+			},
+			Annotations: map[string]string{
+				"meitheal.dev/created-by": ActorFromContext(r.Context()),
+			},
+		},
+		Spec: meithealv1alpha1.InitiativeSpec{
+			BoardRef:    corev1.LocalObjectReference{Name: board.Name},
+			Title:       req.Title,
+			Goal:        req.Goal,
+			Constraints: req.Constraints,
+			AutonomyPolicy: meithealv1alpha1.InitiativeAutonomyPolicy{
+				RequirePRDApproval: req.RequirePRDApproval,
+			},
+		},
+	}
+	if err := s.Store.Client.Create(r.Context(), initObj); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("create initiative: %v", err))
+		return
+	}
+	s.Broker.Notify()
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"initiative": initObj.Name,
+		"board":      board.Name,
+	})
+}
+
+func (s *Server) handleSetInitiativePaused(paused bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Auth.ReadOnly {
+			writeJSONError(w, http.StatusForbidden, "board server is running in --readonly mode")
+			return
+		}
+		name := r.PathValue("name")
+		var initObj meithealv1alpha1.Initiative
+		key := types.NamespacedName{Namespace: s.Store.Namespace, Name: name}
+		if err := s.Store.Client.Get(r.Context(), key, &initObj); err != nil {
+			if apierrors.IsNotFound(err) {
+				writeJSONError(w, http.StatusNotFound, "initiative not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		patch := client.MergeFrom(initObj.DeepCopy())
+		initObj.Spec.Paused = paused
+		if err := s.Store.Client.Patch(r.Context(), &initObj, patch); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("patch initiative: %v", err))
+			return
+		}
+		s.Broker.Notify()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"initiative": initObj.Name,
+			"paused":     paused,
+		})
+	}
+}
+
+func initiativeNameFor(boardName, title string, now time.Time) string {
+	var slug strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(title) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			slug.WriteRune(r)
+			lastDash = false
+		case !lastDash && slug.Len() > 0:
+			slug.WriteByte('-')
+			lastDash = true
+		}
+		if slug.Len() >= 28 {
+			break
+		}
+	}
+	s := strings.Trim(slug.String(), "-")
+	if s == "" {
+		s = "goal"
+	}
+	suffix := fmt.Sprintf("-%s-%d", s, now.Unix()%100000)
+	return trimForSuffix(boardName, len(suffix)) + suffix
 }
 
 func workloadNameForDispatch(boardName string, issueNum int32, now time.Time) string {

@@ -94,7 +94,7 @@ func WriteRecord(ctx context.Context, c client.Client, namespace string, rec Rec
 			Namespace: namespace,
 			Labels: map[string]string{
 				AuditLabel:                  "true",
-				AuditTaskLabel:              rec.Task.Name,
+				AuditTaskLabel:              SafeLabelValue(rec.Task.Name),
 				"app.kubernetes.io/part-of": "meitheal",
 			},
 			// No OwnerReferences: survives task GC by design.

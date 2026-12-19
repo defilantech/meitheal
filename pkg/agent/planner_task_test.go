@@ -180,4 +180,28 @@ func TestFinalizePlanTaskResult(t *testing.T) {
 			t.Fatalf("expected .git metadata validation error, got %q", errMsg)
 		}
 	})
+
+	t.Run("long YAML plan truncated in Summary still parses from RawSummary", func(t *testing.T) {
+		longPlan := "contract: |\n  " + strings.Repeat("Shared semantics and decisions. ", 15) +
+			"\nslices:\n  - name: policy-manifests\n    files:\n" +
+			"      - policies/sigstore/a.yaml\n    required_test: TestPolicy\n    task: Create manifests.\n"
+		loopRes := &LoopResult{
+			Turns: 12,
+			Terminal: &ToolResult{
+				Verdict:    "GO",
+				Summary:    longPlan[:250] + " …",
+				RawSummary: longPlan,
+			},
+		}
+		res := exec.finalizePlanTaskResult(
+			time.Now(), corev1.ObjectReference{Name: "cm-4"}, loopRes, meithealv1alpha1.AgenticTaskVerdictGo,
+		)
+		if res.Verdict != meithealv1alpha1.AgenticTaskVerdictGo {
+			t.Fatalf("expected GO, got %s (%s)", res.Verdict, res.Summary)
+		}
+		sp, ok := res.Extra[planExtraKeySlicePlan].(meithealv1alpha1.SlicePlanSpec)
+		if !ok || len(sp.Slices) != 1 || sp.Slices[0].Name != "policy-manifests" {
+			t.Fatalf("expected 1 parsed slice from RawSummary, got %#v", res.Extra[planExtraKeySlicePlan])
+		}
+	})
 }

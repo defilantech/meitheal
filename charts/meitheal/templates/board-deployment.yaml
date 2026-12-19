@@ -17,6 +17,10 @@ spec:
         {{- include "meitheal.board.labels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "meitheal.board.serviceAccountName" . }}
+      {{- with .Values.board.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -43,13 +47,27 @@ spec:
             - --readonly=true
             {{- end }}
             - --llmkube-discovery={{ .Values.board.llmkubeDiscovery.enabled }}
-          {{- if and (eq .Values.board.auth.mode "token") .Values.board.auth.existingSecret }}
+            {{- if and .Values.board.turnStream .Values.board.turnStream.port }}
+            - --turn-stream-port={{ .Values.board.turnStream.port }}
+            {{- end }}
+          {{- $hasBoardToken := and (eq .Values.board.auth.mode "token") .Values.board.auth.existingSecret }}
+          {{- $hasStreamToken := and .Values.board.turnStream .Values.board.turnStream.existingSecret }}
+          {{- if or $hasBoardToken $hasStreamToken }}
           env:
+            {{- if $hasBoardToken }}
             - name: MEITHEAL_BOARD_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.board.auth.existingSecret }}
                   key: {{ .Values.board.auth.secretKey }}
+            {{- end }}
+            {{- if $hasStreamToken }}
+            - name: MEITHEAL_TURN_STREAM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.board.turnStream.existingSecret }}
+                  key: {{ default "token" .Values.board.turnStream.secretKey }}
+            {{- end }}
           {{- end }}
           ports:
             - name: http

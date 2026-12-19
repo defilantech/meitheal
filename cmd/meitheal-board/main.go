@@ -54,14 +54,16 @@ func init() {
 
 func main() {
 	var (
-		listenAddr     string
-		namespace      string
-		authMode       string
-		tokenFile      string
-		proxyHeader    string
-		allowedOrigins string
-		readOnly       bool
-		llmkubeEnabled bool
+		listenAddr          string
+		namespace           string
+		authMode            string
+		tokenFile           string
+		proxyHeader         string
+		allowedOrigins      string
+		readOnly            bool
+		llmkubeEnabled      bool
+		turnStreamTokenFile string
+		turnStreamPort      int
 	)
 
 	flag.StringVar(&listenAddr, "listen", "127.0.0.1:8090", "HTTP listen address")
@@ -74,6 +76,11 @@ func main() {
 	flag.BoolVar(&readOnly, "readonly", false, "Reject all mutating API calls")
 	flag.BoolVar(&llmkubeEnabled, "llmkube-discovery", true,
 		"Query optional read-only inference.llmkube.dev resources for Fleet Strip")
+	flag.StringVar(&turnStreamTokenFile, "turn-stream-token-file", "",
+		"Optional path to bearer token file for authenticating to agent GET /stream endpoints "+
+			"(overrides MEITHEAL_TURN_STREAM_TOKEN)")
+	flag.IntVar(&turnStreamPort, "turn-stream-port", 8082,
+		"TCP port used when proxying live agent TurnStream endpoints")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -149,15 +156,28 @@ func main() {
 		os.Exit(1)
 	}
 
+	turnStreamToken := strings.TrimSpace(os.Getenv("MEITHEAL_TURN_STREAM_TOKEN"))
+	if turnStreamTokenFile != "" {
+		b, err := os.ReadFile(turnStreamTokenFile)
+		if err != nil {
+			log.Error(err, "failed to read --turn-stream-token-file", "path", turnStreamTokenFile)
+			os.Exit(1)
+		}
+		turnStreamToken = strings.TrimSpace(string(b))
+	}
+
 	srv := &board.Server{
 		Store: &board.Store{
 			Client:    mgr.GetClient(),
 			Namespace: namespace,
 			Dynamic:   dynClient,
 		},
-		Broker:    broker,
-		Auth:      authCfg,
-		UIHandler: boardui.Handler(),
+		DirectReader:    mgr.GetAPIReader(),
+		Broker:          broker,
+		Auth:            authCfg,
+		UIHandler:       boardui.Handler(),
+		TurnStreamToken: turnStreamToken,
+		TurnStreamPort:  turnStreamPort,
 	}
 
 	httpSrv := &http.Server{

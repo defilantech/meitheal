@@ -63,7 +63,7 @@ metadata:
     app.kubernetes.io/name: meitheal-coder
     app.kubernetes.io/managed-by: meitheal-agent
     meitheal.dev/task-namespace: {{ .TaskNamespace }}
-    meitheal.dev/task-name: {{ .TaskName }}
+    meitheal.dev/task-name: {{ .TaskNameLabel }}
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: {{ .ActiveDeadlineSeconds }}
@@ -73,15 +73,27 @@ spec:
       labels:
         app.kubernetes.io/name: meitheal-coder
         meitheal.dev/task-namespace: {{ .TaskNamespace }}
-        meitheal.dev/task-name: {{ .TaskName }}
+        meitheal.dev/task-name: {{ .TaskNameLabel }}
     spec:
       restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       {{- if .ServiceAccountName }}
       serviceAccountName: {{ .ServiceAccountName }}
       {{- end }}
       containers:
         - name: coder
           image: {{ .Image }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           command: ["meitheal-agent"]
           args:
             - run-task
@@ -131,10 +143,14 @@ spec:
                   name: {{ .GitCredentialsSecret }}
                   key: {{ .GitCredentialsSecretKey }}
                   optional: true
+            - name: HOME
+              value: /workspace/.cache/home
             - name: GOMODCACHE
               value: /workspace/.cache/gomod
             - name: GOCACHE
               value: /workspace/.cache/gobuild
+            - name: GOLANGCI_LINT_CACHE
+              value: /workspace/.cache/golangci
             - name: XDG_DATA_HOME
               value: /workspace/.cache/xdg
           volumeMounts:

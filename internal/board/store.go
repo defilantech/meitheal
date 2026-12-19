@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -98,6 +99,10 @@ func (s *Store) Snapshot(ctx context.Context, filterBoard string, readOnly bool)
 	if err := s.Client.List(ctx, &nodes, opts...); err != nil {
 		return BoardSnapshot{}, fmt.Errorf("list fleetnodes: %w", err)
 	}
+	var initiatives meithealv1alpha1.InitiativeList
+	if err := s.Client.List(ctx, &initiatives, opts...); err != nil && !apimeta.IsNoMatchError(err) {
+		return BoardSnapshot{}, fmt.Errorf("list initiatives: %w", err)
+	}
 
 	return ProjectBoardSnapshot(RawClusterState{
 		Now:          s.now(),
@@ -109,6 +114,7 @@ func (s *Store) Snapshot(ctx context.Context, filterBoard string, readOnly bool)
 		Decisions:    decisions.Items,
 		Agents:       agents.Items,
 		FleetNodes:   nodes.Items,
+		Initiatives:  initiatives.Items,
 		LLMKubeItems: s.listLLMKubeServices(ctx),
 	}), nil
 }
@@ -169,12 +175,78 @@ func projectLLMKubeItem(kind string, u *unstructured.Unstructured) LLMKubeServic
 			if !ok {
 				continue
 			}
-			if m["type"] == "Ready" && m["status"] == "True" {
+			if (m["type"] == "Ready" || m["type"] == "Available") && m["status"] == "True" {
 				svc.Ready = true
 			}
 		}
 	}
+	if kind == "ModelRouter" {
+		extractModelRouterTopology(u, &svc)
+	}
 	return svc
+}
+
+func extractModelRouterTopology(u *unstructured.Unstructured, svc *LLMKubeService) {
+	if rawBackends, found, _ := unstructured.NestedSlice(u.Object, "spec", "backends"); found {
+		svc.routerBackends = make(map[string]string, len(rawBackends))
+		for _, item := range rawBackends {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			bName, _ := m["name"].(string)
+			ref, _ := m["inferenceServiceRef"].(map[string]any)
+			svcName, _ := ref["name"].(string)
+			if bName != "" && svcName != "" {
+				svc.routerBackends[bName] = svcName
+			}
+		}
+	}
+	if rawRules, found, _ := unstructured.NestedSlice(u.Object, "spec", "rules"); found {
+		svc.routerRules = make([]llmkubeRouterRule, 0, len(rawRules))
+		for _, item := range rawRules {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			var rule llmkubeRouterRule
+			if match, ok := m["match"].(map[string]any); ok {
+				if models, ok := match["models"].([]any); ok {
+					for _, mod := range models {
+						if s, ok := mod.(string); ok && s != "" {
+							rule.models = append(rule.models, s)
+						}
+					}
+				}
+			}
+			if route, ok := m["route"].(map[string]any); ok {
+				if backends, ok := route["backends"].([]any); ok {
+					for _, b := range backends {
+						if s, ok := b.(string); ok && s != "" {
+							rule.backends = append(rule.backends, s)
+						}
+					}
+				}
+			}
+			if len(rule.models) > 0 && len(rule.backends) > 0 {
+				svc.routerRules = append(svc.routerRules, rule)
+			}
+		}
+	}
+	if statusBackends, found, _ := unstructured.NestedSlice(u.Object, "status", "backends"); found {
+		svc.routerHealthy = make(map[string]bool, len(statusBackends))
+		for _, item := range statusBackends {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			bName, _ := m["name"].(string)
+			healthy, _ := m["healthy"].(bool)
+			if bName != "" {
+				svc.routerHealthy[bName] = healthy
+			}
+		}
+	}
 }
 
 // AttachInformers wires informer change callbacks for every Meitheal CRD into
@@ -192,6 +264,7 @@ func AttachInformers(ctx context.Context, c cache.Cache, broker *EventBroker) er
 		&meithealv1alpha1.Decision{},
 		&meithealv1alpha1.Agent{},
 		&meithealv1alpha1.FleetNode{},
+		&meithealv1alpha1.Initiative{},
 	}
 	for _, obj := range objs {
 		inf, err := c.GetInformer(ctx, obj)

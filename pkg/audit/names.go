@@ -17,6 +17,8 @@ limitations under the License.
 package audit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -24,6 +26,23 @@ import (
 // AttemptKey distinguishes redispatches and delete-and-recreate retries alike.
 func AttemptKey(uid string, attempt int64) string {
 	return fmt.Sprintf("%s-attempt-%d", uid, attempt)
+}
+
+// SafeLabelValue ensures a Kubernetes label value obeys the 63-byte limit and
+// ends with an alphanumeric character. Values already <= 63 bytes pass through
+// unchanged; longer values are truncated with an 8-hex-char SHA-256 suffix.
+func SafeLabelValue(v string) string {
+	const maxLabelLen = 63
+	if len(v) <= maxLabelLen {
+		return v
+	}
+	sum := sha256.Sum256([]byte(v))
+	suffix := hex.EncodeToString(sum[:4]) // 8 hex chars
+	prefix := strings.TrimRight(v[:maxLabelLen-1-len(suffix)], "-._")
+	if prefix == "" {
+		return suffix
+	}
+	return prefix + "-" + suffix
 }
 
 // ConfigMapName keeps the attempt suffix intact when a task has a long name.

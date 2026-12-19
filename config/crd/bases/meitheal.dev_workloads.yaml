@@ -2803,6 +2803,21 @@ spec:
                         type: string
                     type: object
                 type: object
+              initiativeRef:
+                description: InitiativeRef optionally links this Workload back to
+                  the owning Initiative CR.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               integrateAgentRef:
                 description: |-
                   IntegrateAgentRef optionally names the deterministic Agent used for the
@@ -5746,6 +5761,21 @@ spec:
                   this verbatim but does not consume it (planner is deferred to v0.2);
                   the value round-trips through status.plannerModel for visibility.
                 type: string
+              qaAgentRef:
+                description: QAAgentRef optionally names the behavioral QA Agent for
+                  this Workload.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               reconcileAgentRef:
                 description: |-
                   ReconcileAgentRef optionally names the Agent used for the reconcile task

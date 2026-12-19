@@ -34,3 +34,21 @@ func TestConfigMapNamePreservesAttemptSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeLabelValue(t *testing.T) {
+	short := "socair-story-1-plan"
+	if got := SafeLabelValue(short); got != short {
+		t.Fatalf("short value changed: got %q, want %q", got, short)
+	}
+	long := "socair-admission-gate-sigstore-poli-61807-story-1-code-sigstore-policy-controller-tests"
+	got := SafeLabelValue(long)
+	if len(got) > 63 {
+		t.Fatalf("SafeLabelValue exceeded 63 bytes (%d): %q", len(got), got)
+	}
+	if errs := validation.IsValidLabelValue(got); len(errs) != 0 {
+		t.Fatalf("invalid label value %q: %v", got, errs)
+	}
+	if got == SafeLabelValue(long+"-other") {
+		t.Fatalf("distinct long values collided on %q", got)
+	}
+}

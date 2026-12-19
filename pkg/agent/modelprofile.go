@@ -61,7 +61,23 @@ func applyModelProfile(cfg *LoopConfig, agent *meithealv1alpha1.Agent, profile *
 		}
 	}
 	cfg.RestrictReadsInForcingPhase = profile.Spec.RestrictReadsInForcingPhase
-	if agent.Spec.Role == meithealv1alpha1.AgentRoleReviewer {
+	if isReadOnlyOrgRole(agent.Spec.Role) {
 		cfg.Progress.EditFreeTurnsLimit = 0
+	}
+}
+
+// isReadOnlyOrgRole reports whether an Agent role emits structured findings or
+// plans via submit_result.extra rather than committing repository edits on GO.
+func isReadOnlyOrgRole(role meithealv1alpha1.AgentRole) bool {
+	switch role {
+	case meithealv1alpha1.AgentRoleReviewer,
+		meithealv1alpha1.AgentRolePlanner,
+		meithealv1alpha1.AgentRoleProductManager,
+		meithealv1alpha1.AgentRoleResearcher,
+		meithealv1alpha1.AgentRoleQA,
+		meithealv1alpha1.AgentRoleReleaseSteward:
+		return true
+	default:
+		return false
 	}
 }
