@@ -327,3 +327,12 @@ func TestDescriptionBody_NeverCarriesTemplateText(t *testing.T) {
 		t.Errorf("PRBody must keep honouring the template; got %q", withTemplate)
 	}
 }
+
+func TestPRAndDescriptionBody_OmitsFixesZero(t *testing.T) {
+	if got := PRBody("", "Initiative story change.", 0, "wl-story-1"); strings.Contains(got, "Fixes #0") {
+		t.Errorf("PRBody(issue=0) must not emit Fixes #0; got %q", got)
+	}
+	if got := DescriptionBody("## Summary\n\nStory body.", 0, "wl-story-1"); strings.Contains(got, "Fixes #0") {
+		t.Errorf("DescriptionBody(issue=0) must not emit Fixes #0; got %q", got)
+	}
+}

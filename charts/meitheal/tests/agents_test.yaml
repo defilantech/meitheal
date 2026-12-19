@@ -554,3 +554,47 @@ tests:
       - notContains:
           path: spec.template.spec.containers[0].args
           content: --forge-api-base-url=
+
+  - it: supports coder command override, rotating file-mounted githubToken, and authenticated turnStream
+    template: agent-deployment.yaml
+    set:
+      agent.enabled: true
+      agent.command:
+        - /usr/local/bin/meitheal-agent
+      agent.githubToken.secretName: meitheal-github-token
+      agent.githubToken.secretKey: token
+      agent.githubToken.mountAsFile: true
+      agent.turnStream.bindAddress: 0.0.0.0:8082
+      agent.turnStream.existingSecret: meitheal-turnstream-token
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - /usr/local/bin/meitheal-agent
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --turn-stream-bind-address=0.0.0.0:8082
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: turnstream
+            containerPort: 8082
+            protocol: TCP
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MEITHEAL_TURN_STREAM_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: meitheal-turnstream-token
+                key: token
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GITHUB_TOKEN
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: github-token
+            mountPath: /tmp/.config/meitheal
+            readOnly: true

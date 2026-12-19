@@ -953,8 +953,11 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	if agent.Spec.Role == meithealv1alpha1.AgentRoleCoder {
 		cfg.MaxVerifyRetries = coderGateMaxRetries
 		evidenceBaseSHA = e.resolveEvidenceBaseSHA(ctx, task, workspace, log)
-		cfg.VerifyTerminal = makeCoderGateVerifier(
-			workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories)
+		cfg.VerifyTerminal = wrapOwnedFilesGate(
+			makeCoderGateVerifier(
+				workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
+			workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, execCommandRunner,
+		)
 	}
 
 	// Layer the model profile onto the resolved config (addendum + stuck-loop
@@ -3072,12 +3075,7 @@ func (e *NativeAgentLoopExecutor) maybePreserveGateFailedBranch(
 	// reached a GO), so synthesize a WIP subject that flags the branch as
 	// unfinished. Refs (not Fixes) the issue so merging this branch alone does
 	// not auto-close it.
-	msg := fmt.Sprintf(
-		"wip(gate-failed): preserve coder attempt for issue #%d\n\n"+
-			"The in-workspace verification gate did not pass after its retry "+
-			"budget, so this branch is preserved (verdict INCOMPLETE, not a GO) "+
-			"for a human to finish. Do not merge as-is.\n\nRefs #%d",
-		task.Spec.Payload.Issue, task.Spec.Payload.Issue)
+	msg := formatGateFailedCommitMessage(task.Spec.Payload.Issue)
 	sha, err := repo.Commit(ctx, repo.CommitOptions{
 		Workspace:   workspace,
 		Message:     msg,
@@ -3089,26 +3087,27 @@ func (e *NativeAgentLoopExecutor) maybePreserveGateFailedBranch(
 		log.Error(err, "gate-failed preserve: commit failed; not preserving branch")
 		return
 	}
+	targetBranch := gateFailedTargetBranch(task, branch)
 	if err := e.verifyClaimOwnership(ctx, task); err != nil {
 		log.Error(err, "gate-failed preserve: aborted push because claim ownership lost",
-			"branch", branch)
+			"branch", targetBranch)
 		return
 	}
 	if err := repo.Push(ctx, repo.PushOptions{
 		Workspace:       workspace,
-		Branch:          branch,
+		Branch:          targetBranch,
 		Auth:            auth,
-		ReplaceOnReject: task.Spec.Payload.AllowOverwrite,
+		ReplaceOnReject: task.Spec.Payload.AllowOverwrite || targetBranch != branch,
 	}); err != nil {
 		log.Error(err, "gate-failed preserve: push failed; branch not preserved",
-			"branch", branch)
+			"branch", targetBranch)
 		return
 	}
 
-	r.Extra["gateFailedBranch"] = branch
+	r.Extra["gateFailedBranch"] = targetBranch
 	r.Extra["commitSHA"] = sha
 	log.Info("gate-failed preserve: pushed branch for human finish",
-		"branch", branch, "sha", sha, "issue", task.Spec.Payload.Issue)
+		"branch", targetBranch, "sha", sha, "issue", task.Spec.Payload.Issue)
 }
 
 // preserveBranchTimeout bounds the detached commit + push in

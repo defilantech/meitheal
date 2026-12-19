@@ -143,7 +143,7 @@ spec:
           image: {{ include "meitheal.agent.image" $ctx }}
           imagePullPolicy: {{ $agent.image.pullPolicy }}
           command:
-            - /meitheal-agent
+            {{- toYaml ($agent.command | default (list "/meitheal-agent")) | nindent 12 }}
           args:
             - --agent-mode={{ $agent.mode }}
             - --roles={{ join "," $agent.roles }}
@@ -206,6 +206,15 @@ spec:
             {{- if $coderKey }}
             - --coder-git-secret-key={{ $coderKey }}
             {{- end }}
+            {{- if and $agent.turnStream $agent.turnStream.bindAddress }}
+            - --turn-stream-bind-address={{ $agent.turnStream.bindAddress }}
+            {{- end }}
+          {{- if and $agent.turnStream $agent.turnStream.bindAddress }}
+          ports:
+            - name: turnstream
+              containerPort: {{ default 8082 $agent.turnStream.port }}
+              protocol: TCP
+          {{- end }}
           env:
             - name: FLEET_NODE_NAME
               valueFrom:
@@ -215,12 +224,19 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            {{- if $agent.githubToken.secretName }}
+            {{- if and $agent.githubToken.secretName (not $agent.githubToken.mountAsFile) }}
             - name: GITHUB_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ $agent.githubToken.secretName }}
                   key: {{ $agent.githubToken.secretKey }}
+            {{- end }}
+            {{- if and $agent.turnStream $agent.turnStream.existingSecret }}
+            - name: MEITHEAL_TURN_STREAM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $agent.turnStream.existingSecret }}
+                  key: {{ default "token" $agent.turnStream.secretKey }}
             {{- end }}
             {{- with $agent.env }}
             {{- toYaml . | nindent 12 }}
@@ -234,6 +250,11 @@ spec:
               mountPath: /workspace
             - name: tmp
               mountPath: /tmp
+            {{- if and $agent.githubToken.secretName $agent.githubToken.mountAsFile }}
+            - name: github-token
+              mountPath: {{ default "/tmp/.config/meitheal" $agent.githubToken.mountPath }}
+              readOnly: true
+            {{- end }}
             {{- if $agent.gateCache.enabled }}
             - name: gate-cache
               mountPath: /cache
@@ -243,6 +264,14 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- if and $agent.githubToken.secretName $agent.githubToken.mountAsFile }}
+        - name: github-token
+          secret:
+            secretName: {{ $agent.githubToken.secretName }}
+            items:
+              - key: {{ $agent.githubToken.secretKey }}
+                path: github-token
+        {{- end }}
         {{- if $agent.gateCache.enabled }}
         - name: gate-cache
           persistentVolumeClaim:
