@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/defilantech/meitheal/compare/v0.1.4...v0.1.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** bump Go to 1.27.5 and golang.org/x/net to v0.64.0 ([#82](https://github.com/defilantech/meitheal/issues/82)) ([28e7d78](https://github.com/defilantech/meitheal/commit/28e7d78ec7c1d94eb143d86b544f50b364ab8de7))
+
 ## [0.1.4](https://github.com/defilantech/meitheal/compare/v0.1.3...v0.1.4) (2026-12-19)
 
 
