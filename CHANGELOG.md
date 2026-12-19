@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/defilantech/meitheal/compare/v0.1.3...v0.1.4) (2026-12-19)
+
+
+### Features
+
+* autonomous org Initiative controller, hardened sandboxing, and read-only live agent stream ([#80](https://github.com/defilantech/meitheal/issues/80)) ([1b10cda](https://github.com/defilantech/meitheal/commit/1b10cda0f9c86727dfcadbce9d94b0ab73c2e25d))
+
 ## [0.1.3](https://github.com/defilantech/meitheal/compare/v0.1.2...v0.1.3) (2026-12-09)
 
 
