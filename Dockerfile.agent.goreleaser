@@ -5,7 +5,7 @@
 # The meitheal-agent shells out to `git` for clone / commit / push from
 # its repo helpers, so the runtime image swaps distroless static for
 # alpine + git. nonroot uid 65532 stays.
-FROM alpine:3.24
+FROM alpine:3.25
 ARG TARGETPLATFORM
 # apk upgrade before apk add: the alpine:3.24 base image is rebuilt less
 # often than its package repo is published, so packages baked into the
