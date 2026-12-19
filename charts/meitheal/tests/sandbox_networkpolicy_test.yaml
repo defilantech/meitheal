@@ -7,6 +7,13 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: renders cleanly without nil-pointer when sandbox is absent (helm upgrade --reuse-values from pre-0.1.4 releases)
+    set:
+      sandbox: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: renders strict ingress-deny and scoped egress when enabled
     set:
       sandbox.networkPolicy.enabled: true
