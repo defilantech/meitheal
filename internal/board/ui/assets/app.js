@@ -23,6 +23,10 @@
     activeBoard: "",
     eventSource: null,
     highlightedDecision: "",
+    lastBoardsKey: "",
+    lastFleetKey: "",
+    lastInitiativesKey: "",
+    lastColKeys: {},
     lastDecisionsKey: "",
     decisionDrafts: {},
     activityTask: "",
@@ -196,6 +200,11 @@
     const snap = state.snapshot;
     if (!snap) return;
 
+    const winX = window.scrollX;
+    const winY = window.scrollY;
+    const workspaceEl = document.querySelector(".workspace");
+    const wsLeft = workspaceEl ? workspaceEl.scrollLeft : 0;
+
     els.readonlyBadge.classList.toggle("hidden", !snap.readOnly);
     if (els.newInitBtn) {
       els.newInitBtn.classList.toggle("hidden", Boolean(snap.readOnly));
@@ -208,9 +217,24 @@
     renderInitiatives(snap);
     renderKanban(snap);
     renderDecisions(snap);
+
+    if (workspaceEl && workspaceEl.scrollLeft !== wsLeft) {
+      workspaceEl.scrollLeft = wsLeft;
+    }
+    if (window.scrollX !== winX || window.scrollY !== winY) {
+      window.scrollTo(winX, winY);
+    }
   }
 
   function renderBoardTabs(snap) {
+    const key = JSON.stringify((snap.boards || []).map((b) => [
+      b.name, b.gateLanguage, b.openIssues, b.activeRuns,
+    ])) + "|active=" + state.activeBoard;
+    if (key === state.lastBoardsKey && els.boardTabs.childNodes.length > 0) {
+      return;
+    }
+    state.lastBoardsKey = key;
+
     els.boardTabs.replaceChildren();
     const allBtn = el(
       "button",
@@ -256,11 +280,32 @@
     return taskName.length > 36 ? "…" + taskName.slice(-35) : taskName;
   }
 
+  function shortNodeLabel(nodeName) {
+    if (!nodeName) return "";
+    if (nodeName.length <= 16) return nodeName;
+    const parts = nodeName.split("-");
+    const tail = parts[parts.length - 1];
+    if (tail && tail.length >= 4 && tail.length <= 8) return tail;
+    return nodeName.slice(-12);
+  }
+
   function renderFleetStrip(snap) {
-    els.fleetCards.replaceChildren();
     const allNodes = (snap.fleet && snap.fleet.nodes) || [];
     const nodes = allNodes.filter((n) => n.phase !== "Draining");
     const llmk = (snap.fleet && snap.fleet.llmkube) || [];
+    // Omit lastHeartbeat timestamps from the key so 30s heartbeats do not
+    // tear down the Fleet Strip DOM or reset its horizontal scroll position.
+    const fleetKey = JSON.stringify({
+      llmk: llmk.map((s) => [s.kind, s.name, s.model, s.phase, s.ready, s.roles, s.activeJobs]),
+      nodes: nodes.map((n) => [n.name, n.phase, n.alwaysOn, n.online, n.activeTasks]),
+    });
+    if (fleetKey === state.lastFleetKey && els.fleetCards.childNodes.length > 0) {
+      return;
+    }
+    state.lastFleetKey = fleetKey;
+
+    const prevScrollLeft = els.fleetCards.scrollLeft;
+    els.fleetCards.replaceChildren();
     const onlineNodes = nodes.filter((n) => n.online).length;
     const busyLLM = llmk.filter((s) => s.activeJobs && s.activeJobs.length > 0).length;
     els.fleetSummary.textContent =
@@ -360,10 +405,38 @@
         )
       );
     }
+    els.fleetCards.scrollLeft = prevScrollLeft;
+  }
+
+  function ensureKanbanColumns() {
+    if (els.kanbanBoard.children.length === COLUMNS.length) {
+      return;
+    }
+    els.kanbanBoard.replaceChildren();
+    state.lastColKeys = {};
+    for (const col of COLUMNS) {
+      const countEl = el("span", { class: "column-count", text: "0" });
+      const bodyEl = el("div", { class: "column-body" });
+      bodyEl.dataset.col = col.key;
+      const sectionEl = el(
+        "section",
+        { class: "column" },
+        el(
+          "div",
+          { class: "column-header" },
+          el("span", { class: "column-title", text: col.title }),
+          countEl
+        ),
+        bodyEl
+      );
+      sectionEl._countEl = countEl;
+      sectionEl._bodyEl = bodyEl;
+      els.kanbanBoard.appendChild(sectionEl);
+    }
   }
 
   function renderKanban(snap) {
-    els.kanbanBoard.replaceChildren();
+    ensureKanbanColumns();
     const boards = boardMap();
     const cardsByCol = new Map(COLUMNS.map((c) => [c.key, []]));
     for (const card of snap.cards || []) {
@@ -371,30 +444,30 @@
       if (list) list.push(card);
     }
 
-    for (const col of COLUMNS) {
+    COLUMNS.forEach((col, idx) => {
       const list = cardsByCol.get(col.key) || [];
-      const body = el("div", { class: "column-body" });
+      const colKey = JSON.stringify(list) + "|ro=" + Boolean(snap.readOnly);
+      if (state.lastColKeys[col.key] === colKey) {
+        return;
+      }
+      state.lastColKeys[col.key] = colKey;
+
+      const sectionEl = els.kanbanBoard.children[idx];
+      const body = sectionEl._bodyEl;
+      const prevTop = body.scrollTop;
+
+      sectionEl._countEl.textContent = String(list.length);
+      const frag = document.createDocumentFragment();
       if (list.length === 0) {
-        body.appendChild(el("div", { class: "muted", text: "No items" }));
+        frag.appendChild(el("div", { class: "muted", text: "No items" }));
       } else {
         for (const card of list) {
-          body.appendChild(renderCard(card, boards.get(card.boardName), snap.readOnly));
+          frag.appendChild(renderCard(card, boards.get(card.boardName), snap.readOnly));
         }
       }
-      els.kanbanBoard.appendChild(
-        el(
-          "section",
-          { class: "column" },
-          el(
-            "div",
-            { class: "column-header" },
-            el("span", { class: "column-title", text: col.title }),
-            el("span", { class: "column-count", text: String(list.length) })
-          ),
-          body
-        )
-      );
-    }
+      body.replaceChildren(frag);
+      body.scrollTop = prevTop;
+    });
   }
 
   function renderCard(card, boardCfg, readOnly) {
@@ -438,19 +511,20 @@
         const isRunning = t.phase === "Running" || t.phase === "Scheduled";
         if (t.phase === "Running") hasRunningTask = true;
         let prog = t.phase || "Pending";
-        if (t.assignedNode) prog += " @ " + t.assignedNode;
+        if (t.assignedNode) prog += " @ " + shortNodeLabel(t.assignedNode);
         if (t.liveProgress && t.liveProgress.currentTurn) {
           prog += " · T" + t.liveProgress.currentTurn;
           if (t.liveProgress.lastTool) prog += " " + t.liveProgress.lastTool;
         }
         const kindNode = isRunning
           ? el("span", { class: "task-kind-live" }, el("span", { class: "live-dot live-dot-running" }), t.kind)
-          : el("span", { text: t.kind });
+          : el("span", { class: "task-kind-label", text: t.kind });
         const row = el(
           "div",
           {
             class: isRunning ? "task-row task-row-running task-row-clickable" : "task-row task-row-clickable",
-            title: (isRunning ? "Watch live stream: " : "View transcript: ") + t.name,
+            title: (isRunning ? "Watch live stream: " : "View transcript: ") + t.name +
+              (t.assignedNode ? " (" + t.assignedNode + ")" : ""),
             onclick: () => openActivityDrawer(t.name),
           },
           el(
@@ -460,7 +534,7 @@
             el(
               "span",
               { class: "task-row-right" },
-              el("span", { class: "muted", text: prog }),
+              el("span", { class: "muted task-row-prog", text: prog }),
               el("span", { class: "task-watch-hint", text: isRunning ? "Watch" : "Log" })
             )
           )
@@ -1027,8 +1101,20 @@
     if (!els.initStrip || !els.initCards) return;
     const items = snap.initiatives || [];
     els.initStrip.classList.toggle("hidden", items.length === 0);
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      state.lastInitiativesKey = "";
+      return;
+    }
 
+    const initKey = JSON.stringify(items.map((i) => [
+      i.name, i.title, i.boardName, i.phase, i.paused, i.storiesDone, i.storiesTotal, i.storiesRunning, i.activeTaskRef, i.pendingDecisions,
+    ])) + "|ro=" + Boolean(snap.readOnly);
+    if (initKey === state.lastInitiativesKey && els.initCards.childNodes.length > 0) {
+      return;
+    }
+    state.lastInitiativesKey = initKey;
+
+    const prevLeft = els.initCards.scrollLeft;
     const activeCount = items.filter((i) => !["Completed", "Failed", "Paused"].includes(i.phase)).length;
     els.initSummary.textContent = activeCount + " active · " + items.length + " total";
     els.initCards.replaceChildren();
@@ -1110,6 +1196,7 @@
         )
       );
     }
+    els.initCards.scrollLeft = prevLeft;
   }
 
   async function toggleInitiativePause(name, pause) {
