@@ -597,12 +597,30 @@ agent:
       drop: ["ALL"]
 
   # GitHub token the M3 coder-role Agent uses to push branches to the
-  # fork. Set tokenSecret.name to a pre-created Secret holding
-  # `GITHUB_TOKEN`. Leaving this empty disables the env-var injection
-  # (stub mode, gate-only nodes).
+  # fork. Set secretName to a pre-created Secret holding `GITHUB_TOKEN`.
+  # Setting mountAsFile: true mounts the secret as a read-only file at
+  # mountPath (default /tmp/.config/meitheal/github-token) so kubelet
+  # rotates short-lived GitHub App installation tokens without pod restarts.
   githubToken:
     secretName: ""
     secretKey: GITHUB_TOKEN
+    mountAsFile: false
+    mountPath: /tmp/.config/meitheal
+
+  # Container entrypoint command override. Default ["/meitheal-agent"]
+  # matches ghcr.io/defilantech/meitheal-agent; set to
+  # ["/usr/local/bin/meitheal-agent"] when using meitheal-agent-coder.
+  command:
+    - /meitheal-agent
+
+  # Optional live TurnStream HTTP SSE endpoint (GET /stream) for the
+  # Command Center read-only Live Activity Drawer. When bindAddress is
+  # non-loopback (e.g. "0.0.0.0:8082"), existingSecret is required.
+  turnStream:
+    bindAddress: ""
+    port: 8082
+    existingSecret: ""
+    secretKey: token
 
   # M4 gate cache PVC. Shared across run_gate_job invocations so
   # GOMODCACHE / GOCACHE / XDG_DATA_HOME persist between runs.

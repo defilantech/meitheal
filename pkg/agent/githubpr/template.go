@@ -135,8 +135,10 @@ func PRBody(template, summary string, issue int32, workload string) string {
 		bodyB.WriteString("\n\n")
 	}
 	// Provenance always appended, template or not (#1541 step 4).
-	fmt.Fprintf(&bodyB, "Fixes #%d\n\n_Opened by meitheal on review GO (workload %s)._",
-		issue, workload)
+	if issue > 0 {
+		fmt.Fprintf(&bodyB, "Fixes #%d\n\n", issue)
+	}
+	fmt.Fprintf(&bodyB, "_Opened by meitheal on review GO (workload %s)._", workload)
 	return bodyB.String()
 }
 
@@ -166,10 +168,12 @@ func DescriptionBody(desc string, issue int32, workload string) string {
 		bodyB.WriteString(d)
 		bodyB.WriteString("\n\n")
 	}
-	issueRef := fmt.Sprintf("#%d", issue)
-	ref := regexp.MustCompile(fmt.Sprintf(`#%d(\D|$)`, issue))
-	if !ref.MatchString(desc) {
-		fmt.Fprintf(&bodyB, "Fixes %s\n\n", issueRef)
+	if issue > 0 {
+		issueRef := fmt.Sprintf("#%d", issue)
+		ref := regexp.MustCompile(fmt.Sprintf(`#%d(\D|$)`, issue))
+		if !ref.MatchString(desc) {
+			fmt.Fprintf(&bodyB, "Fixes %s\n\n", issueRef)
+		}
 	}
 	fmt.Fprintf(&bodyB, "_Opened by meitheal on review GO (workload %s)._", workload)
 	return bodyB.String()
