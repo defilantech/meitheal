@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/defilantech/meitheal/compare/v0.1.5...v0.1.6) (2026-12-19)
+
+
+### Features
+
+* **agent:** enforce ownedFiles scope, protect PR branches from WIP pushes, and add chart parity ([#84](https://github.com/defilantech/meitheal/issues/84)) ([fc4a373](https://github.com/defilantech/meitheal/commit/fc4a373f888010ee62219ce140b6002f3584a250))
+
 ## [0.1.5](https://github.com/defilantech/meitheal/compare/v0.1.4...v0.1.5) (2026-12-19)
 
 
