@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/defilantech/meitheal/pkg/agent"
+	"github.com/defilantech/meitheal/pkg/audit"
 )
 
 // coderJobTemplate is the YAML template run_coder_job renders for each
@@ -511,7 +512,7 @@ func (r *RunCoderJob) errorResult(jobName, namespace, reason, logTail string) Co
 func (r *RunCoderJob) reapPreviousJobs(ctx context.Context, namespace, taskName string) error {
 	var jobs batchv1.JobList
 	if err := r.Client.List(ctx, &jobs, client.InNamespace(namespace),
-		client.MatchingLabels{taskNameLabel: taskName}); err != nil {
+		client.MatchingLabels{taskNameLabel: audit.SafeLabelValue(taskName)}); err != nil {
 		return err
 	}
 	for i := range jobs.Items {
@@ -575,6 +576,7 @@ type coderRendererInput struct {
 	Namespace               string
 	Image                   string
 	TaskName                string
+	TaskNameLabel           string
 	TaskNamespace           string
 	ServiceAccountName      string
 	ActiveDeadlineSeconds   int64
@@ -613,6 +615,7 @@ func renderCoderJob(in coderRendererInput) (*batchv1.Job, error) {
 	if in.TaskName == "" {
 		in.TaskName = "unknown"
 	}
+	in.TaskNameLabel = audit.SafeLabelValue(in.TaskName)
 	if in.GitCredentialsSecretKey == "" {
 		in.GitCredentialsSecretKey = "token"
 	}

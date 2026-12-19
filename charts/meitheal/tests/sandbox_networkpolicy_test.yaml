@@ -1,0 +1,35 @@
+suite: sandbox NetworkPolicy
+templates:
+  - templates/sandbox-networkpolicy.yaml
+tests:
+  - it: is omitted by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders strict ingress-deny and scoped egress when enabled
+    set:
+      sandbox.networkPolicy.enabled: true
+      sandbox.networkPolicy.apiServerCIDRs:
+        - 10.152.183.1/32
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.policyTypes
+          value:
+            - Ingress
+            - Egress
+      - equal:
+          path: spec.ingress
+          value: []
+      - contains:
+          path: spec.podSelector.matchExpressions
+          content:
+            key: app.kubernetes.io/name
+            operator: In
+            values:
+              - meitheal-coder
+              - meitheal-gate

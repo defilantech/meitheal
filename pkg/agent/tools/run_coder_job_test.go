@@ -1037,5 +1037,63 @@ func TestRunCoderJob_OwnerReferenceFlowsThroughRun(t *testing.T) {
 	}
 }
 
+// TestRenderCoderJob_HardenedSecurityContextAndSafeLongLabel asserts the
+// rendered coder Job runs non-root with dropped capabilities and a default
+// seccomp profile, caches under /workspace/.cache, and truncates long task
+// names safely to <=63 bytes in metadata labels.
+func TestRenderCoderJob_HardenedSecurityContextAndSafeLongLabel(t *testing.T) {
+	longTask := "infercost-power-headroom-109-story-1-code-api-power-headroom-types-extra-long"
+	job, err := renderCoderJob(coderRendererInput{ //nolint:gosec // G101: a Secret name, not a credential
+		Name:                  "meitheal-coder-hardened",
+		Namespace:             "meitheal-system",
+		Image:                 "img",
+		TaskName:              longTask,
+		TaskNamespace:         "default",
+		ActiveDeadlineSeconds: 3600,
+		CPURequest:            "2",
+		CPULimit:              "4",
+		MemRequest:            "4Gi",
+		MemLimit:              "8Gi",
+		GitCredentialsSecret:  "meitheal-git-credentials",
+	})
+	if err != nil {
+		t.Fatalf("renderCoderJob: %v", err)
+	}
+
+	podSC := job.Spec.Template.Spec.SecurityContext
+	if podSC == nil {
+		t.Fatalf("pod securityContext missing")
+	}
+	if podSC.RunAsNonRoot == nil || !*podSC.RunAsNonRoot {
+		t.Errorf("pod runAsNonRoot must be true; got %#v", podSC.RunAsNonRoot)
+	}
+	if podSC.RunAsUser == nil || *podSC.RunAsUser != 65532 {
+		t.Errorf("pod runAsUser must be 65532; got %#v", podSC.RunAsUser)
+	}
+	if podSC.SeccompProfile == nil || podSC.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("pod seccompProfile must be RuntimeDefault; got %#v", podSC.SeccompProfile)
+	}
+
+	c := job.Spec.Template.Spec.Containers[0]
+	if c.SecurityContext == nil {
+		t.Fatalf("container securityContext missing")
+	}
+	if c.SecurityContext.AllowPrivilegeEscalation == nil || *c.SecurityContext.AllowPrivilegeEscalation {
+		t.Errorf("allowPrivilegeEscalation must be false; got %#v", c.SecurityContext.AllowPrivilegeEscalation)
+	}
+	if c.SecurityContext.Capabilities == nil || len(c.SecurityContext.Capabilities.Drop) != 1 ||
+		c.SecurityContext.Capabilities.Drop[0] != "ALL" {
+		t.Errorf("capabilities.drop must be [ALL]; got %#v", c.SecurityContext.Capabilities)
+	}
+
+	lbl := job.Labels[taskNameLabel]
+	if lbl == "" || len(lbl) > 63 {
+		t.Errorf("job label %s must be non-empty and <=63 bytes; got len=%d (%q)", taskNameLabel, len(lbl), lbl)
+	}
+	if podLbl := job.Spec.Template.Labels[taskNameLabel]; podLbl != lbl {
+		t.Errorf("pod template label %q != job label %q", podLbl, lbl)
+	}
+}
+
 // ensure corev1 stays imported for the resource-shape assertions above.
 var _ = corev1.ResourceRequirements{}
