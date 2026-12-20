@@ -83,8 +83,45 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      {{- if .ImagePullSecrets }}
+      imagePullSecrets:
+        {{- range .ImagePullSecrets }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
       {{- if .ServiceAccountName }}
       serviceAccountName: {{ .ServiceAccountName }}
+      {{- end }}
+      {{- if .InjectBinary }}
+      initContainers:
+        - name: meitheal-inject
+          image: {{ .RunnerImage }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              BIN=""
+              for p in /usr/local/bin/meitheal-agent /meitheal-agent; do
+                if [ -x "$p" ]; then BIN="$p"; break; fi
+              done
+              if [ -z "$BIN" ]; then echo "meitheal-agent binary not found in runner image" >&2; exit 1; fi
+              cp "$BIN" /meitheal-bin/meitheal-agent
+              chmod +x /meitheal-bin/meitheal-agent
+              for p in /usr/local/bin/opencode /usr/bin/opencode /opencode; do
+                if [ -x "$p" ]; then
+                  cp "$p" /meitheal-bin/opencode
+                  chmod +x /meitheal-bin/opencode
+                  break
+                fi
+              done
+          volumeMounts:
+            - name: meitheal-bin
+              mountPath: /meitheal-bin
       {{- end }}
       containers:
         - name: coder
@@ -94,7 +131,11 @@ spec:
             capabilities:
               drop:
                 - ALL
+          {{- if .InjectBinary }}
+          command: ["/meitheal-bin/meitheal-agent"]
+          {{- else }}
           command: ["meitheal-agent"]
+          {{- end }}
           args:
             - run-task
             - --task
@@ -106,6 +147,12 @@ spec:
             {{- end }}
             - --workspace-dir
             - /workspace
+            {{- if .TurnStreamBindAddress }}
+            - --turn-stream-bind-address={{ .TurnStreamBindAddress }}
+            {{- end }}
+            {{- if .InjectBinary }}
+            - --opencode-bin=/meitheal-bin/opencode
+            {{- end }}
             {{- if .GitRemoteURL }}
             - --git-remote-url={{ .GitRemoteURL }}
             {{- end }}
@@ -127,6 +174,12 @@ spec:
             {{- if .CommitCommitterEmail }}
             - --commit-committer-email={{ .CommitCommitterEmail }}
             {{- end }}
+          {{- if .TurnStreamBindAddress }}
+          ports:
+            - name: turnstream
+              containerPort: 8082
+              protocol: TCP
+          {{- end }}
           env:
             # The run-task body resolves git auth via
             # repo.TokenFromEnvOrFile, which reads $GITHUB_TOKEN. Project
@@ -134,28 +187,53 @@ spec:
             # authenticate. optional: true keeps the pod startable when the
             # Secret is absent (public-repo / no-push runs); the fork push
             # then fails cleanly with ErrNoToken rather than the pod never
-            # starting. Model-endpoint auth (the in-cluster InferenceService
-            # is unauthenticated today) is a follow-up; external / cloud-
-            # proxy model auth wiring is not plumbed here yet.
+            # starting.
             - name: GITHUB_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ .GitCredentialsSecret }}
                   key: {{ .GitCredentialsSecretKey }}
                   optional: true
+            {{- if .TurnStreamTokenSecret }}
+            - name: MEITHEAL_TURN_STREAM_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .TurnStreamTokenSecret }}
+                  key: token
+                  optional: true
+            {{- end }}
             - name: HOME
               value: /workspace/.cache/home
             - name: GOMODCACHE
-              value: /workspace/.cache/gomod
+              value: {{ .CacheBase }}/gomod
             - name: GOCACHE
-              value: /workspace/.cache/gobuild
+              value: {{ .CacheBase }}/gobuild
             - name: GOLANGCI_LINT_CACHE
-              value: /workspace/.cache/golangci
+              value: {{ .CacheBase }}/golangci
+            - name: CARGO_HOME
+              value: {{ .CacheBase }}/cargo
+            - name: NPM_CONFIG_CACHE
+              value: {{ .CacheBase }}/npm
+            - name: UV_CACHE_DIR
+              value: {{ .CacheBase }}/uv
+            - name: PIP_CACHE_DIR
+              value: {{ .CacheBase }}/pip
+            - name: XDG_CACHE_HOME
+              value: {{ .CacheBase }}/xdg-cache
             - name: XDG_DATA_HOME
-              value: /workspace/.cache/xdg
+              value: {{ .CacheBase }}/xdg
           volumeMounts:
             - name: workspace
               mountPath: /workspace
+            {{- if .InjectBinary }}
+            - name: meitheal-bin
+              mountPath: /meitheal-bin
+              readOnly: true
+            {{- end }}
+            {{- if .CachePVCName }}
+            - name: repo-cache
+              mountPath: {{ .CacheMountPath }}
+            {{- end }}
             - name: git-credentials
               mountPath: /secrets/git
               readOnly: true
@@ -174,6 +252,15 @@ spec:
       volumes:
         - name: workspace
           emptyDir: {}
+        {{- if .InjectBinary }}
+        - name: meitheal-bin
+          emptyDir: {}
+        {{- end }}
+        {{- if .CachePVCName }}
+        - name: repo-cache
+          persistentVolumeClaim:
+            claimName: {{ .CachePVCName }}
+        {{- end }}
         - name: git-credentials
           secret:
             secretName: {{ .GitCredentialsSecret }}

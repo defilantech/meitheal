@@ -1239,7 +1239,9 @@ func submitGoWithChange(file string, extra map[string]any) *fakeRegistry {
 // coder/issue-fix GO whose footprint is code-fix (a bare source file)
 // stands, and both the actual and the coder-declared class are recorded.
 func TestNativeExecutor_WorkClassPolicy_GoStandsAndRecordsClasses(t *testing.T) {
+	legacyTrue := true
 	agent, task := taskAndAgent("wc-stands")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	reg := submitGoWithChange("fix.go", map[string]any{"workClass": "code-fix"})
 	res := executeCoderTask(t, agent, task, reg, submitGoBody, false)
 
@@ -1261,7 +1263,9 @@ func TestNativeExecutor_WorkClassPolicy_GoStandsAndRecordsClasses(t *testing.T) 
 // coder/issue-fix GO whose whole diff is a GitHub Actions workflow is
 // rewritten to NO-GO + NEEDS-VERIFICATION by the work-class policy.
 func TestNativeExecutor_WorkClassPolicy_CIPolicyFootprintDowngrades(t *testing.T) {
+	legacyTrue := true
 	agent, task := taskAndAgent("wc-ci")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	reg := submitGoWithChange(".github/workflows/release.yml", nil)
 	res := executeCoderTask(t, agent, task, reg, submitGoBody, false)
 
@@ -1307,7 +1311,9 @@ func TestNativeExecutor_WorkClassPolicy_SkipsNonIssueFixKind(t *testing.T) {
 // fails, and the policy fails open: the GO stands and the run is marked
 // workClassUnknown instead of blocking the verdict.
 func TestNativeExecutor_WorkClassPolicy_FailsOpenWhenBaseUnresolved(t *testing.T) {
+	legacyTrue := true
 	agent, task := taskAndAgent("wc-failopen")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	reg := submitGoWithChange(".github/workflows/release.yml", nil)
 	res := executeCoderTask(t, agent, task, reg, submitGoBody, true)
 
@@ -1332,7 +1338,9 @@ func TestNativeExecutor_WorkClassPolicy_FailsOpenWhenBaseUnresolved(t *testing.T
 // VerdictPolicy on the task, so the default applies) downgrades the
 // identical footprint to NO-GO.
 func TestNativeExecutor_WorkClassPolicy_TaskVerdictPolicyOptsInCIPolicy(t *testing.T) {
+	legacyTrue := true
 	agent, task := taskAndAgent("wc-ci-optin")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	task.Spec.VerdictPolicy = &meithealv1alpha1.VerdictPolicy{
 		SelfGO: []string{"code-fix", "ci-policy"},
 	}

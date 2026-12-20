@@ -136,7 +136,9 @@ func TestStalenessCheck_WiredNotesCoderPrompt(t *testing.T) {
 	var captured []string
 	oaiSrv := recordingOAI(t, []string{submitGoBody}, &captured)
 
+	legacyTrue := true
 	agent, task := taskAndAgent("staleness")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(agent, task).Build()
 
 	reg := &staleRefRegistry{}

@@ -22,15 +22,16 @@ import (
 )
 
 // WorkloadPhase is the lifecycle of a planner-driven batch.
-// +kubebuilder:validation:Enum=Planning;Planned;Dispatched;Completed;Failed
+// +kubebuilder:validation:Enum=Planning;Planned;Dispatched;VerifyingCI;Completed;Failed
 type WorkloadPhase string
 
 const (
-	WorkloadPhasePlanning   WorkloadPhase = "Planning"
-	WorkloadPhasePlanned    WorkloadPhase = "Planned"
-	WorkloadPhaseDispatched WorkloadPhase = "Dispatched"
-	WorkloadPhaseCompleted  WorkloadPhase = "Completed"
-	WorkloadPhaseFailed     WorkloadPhase = "Failed"
+	WorkloadPhasePlanning    WorkloadPhase = "Planning"
+	WorkloadPhasePlanned     WorkloadPhase = "Planned"
+	WorkloadPhaseDispatched  WorkloadPhase = "Dispatched"
+	WorkloadPhaseVerifyingCI WorkloadPhase = "VerifyingCI"
+	WorkloadPhaseCompleted   WorkloadPhase = "Completed"
+	WorkloadPhaseFailed      WorkloadPhase = "Failed"
 )
 
 // WorkloadSpec captures a high-level intent that the WorkloadReconciler
@@ -402,6 +403,38 @@ type WorkloadSpec struct {
 	// QAAgentRef optionally names the behavioral QA Agent for this Workload.
 	// +optional
 	QAAgentRef *corev1.LocalObjectReference `json:"qaAgentRef,omitempty"`
+
+	// Workspace configures the repository-owned dev container image, persistent
+	// dependency cache PVC, and setup hook propagated onto child AgenticTasks.
+	// +optional
+	Workspace *WorkspaceSpec `json:"workspace,omitempty"`
+
+	// Runtime optionally overrides the Agent runner ("native" or "opencode-serve")
+	// for child AgenticTasks emitted by this Workload.
+	// +optional
+	Runtime ExecutorRuntime `json:"runtime,omitempty"`
+
+	// WaitForCI, when true, watches the repository's real GitHub Actions /
+	// commit status checks after a Draft PR is opened, feeds failing CI logs
+	// back into automatic coder fix rounds up to MaxCIIterations, and marks
+	// the PR Ready for Review once all checks pass.
+	// +optional
+	WaitForCI *bool `json:"waitForCI,omitempty"`
+
+	// MaxCIIterations caps automatic CI-fix rounds when WaitForCI is enabled
+	// (nil defaults to 2; 0 fails without auto-fixing).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	MaxCIIterations *int32 `json:"maxCIIterations,omitempty"`
+
+	// CIRegistrationGraceSeconds sets how long to wait after pushing before
+	// treating zero observed CI check-runs as "no CI configured" (nil defaults
+	// to 45s).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=600
+	// +optional
+	CIRegistrationGraceSeconds *int32 `json:"ciRegistrationGraceSeconds,omitempty"`
 }
 
 // PipelineStep is one step in an explicit Workload pipeline. Each step
@@ -531,6 +564,44 @@ type WorkloadStatus struct {
 	// review or coder task, when present in task result extras.
 	// +optional
 	PullRequestURL string `json:"pullRequestURL,omitempty"`
+
+	// PullRequestNumber records the GitHub PR number when a PR was opened.
+	// +optional
+	PullRequestNumber int32 `json:"pullRequestNumber,omitempty"`
+
+	// PullRequestNodeID records the GitHub GraphQL node ID of the opened PR,
+	// used to mark a Draft PR Ready for Review once CI passes.
+	// +optional
+	PullRequestNodeID string `json:"pullRequestNodeID,omitempty"`
+
+	// HeadSHA records the latest pushed commit SHA observed across coder tasks,
+	// used by the VerifyingCI phase to poll GitHub check-runs and statuses.
+	// +optional
+	HeadSHA string `json:"headSHA,omitempty"`
+
+	// HeadBranch records the pushed PR branch name for CI-fix re-dispatches.
+	// +optional
+	HeadBranch string `json:"headBranch,omitempty"`
+
+	// CIState tracks the operator's real-CI watch state: Watching, Fixing,
+	// Passed, or Failed.
+	// +optional
+	CIState string `json:"ciState,omitempty"`
+
+	// CIIteration counts how many automatic CI-fix coder rounds have been
+	// dispatched for this Workload.
+	// +optional
+	CIIteration int32 `json:"ciIteration,omitempty"`
+
+	// CIGraceStartedAt records when the current HeadSHA entered VerifyingCI
+	// so the reconciler waits CIRegistrationGraceSeconds before treating zero
+	// check-runs as no-CI.
+	// +optional
+	CIGraceStartedAt *metav1.Time `json:"ciGraceStartedAt,omitempty"`
+
+	// CIFailureSummary records the latest failing CI check summary/log snippet.
+	// +optional
+	CIFailureSummary string `json:"ciFailureSummary,omitempty"`
 
 	// PendingDecisions counts open (Phase=Pending) Decision CRs owned by this
 	// Workload.

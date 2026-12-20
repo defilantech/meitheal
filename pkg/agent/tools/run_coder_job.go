@@ -70,10 +70,35 @@ type RunCoderJobConfig struct {
 	Namespace string
 
 	// Image is the per-task container image (meitheal-agent binary plus
-	// the project toolchain). Comes from Agent.spec.execution.image.
-	// Defaults to "ghcr.io/defilantech/meitheal-agent:latest" so the
-	// zero-value config is constructable in tests.
+	// the project toolchain, or a repository-owned dev image when RunnerImage
+	// injects the meitheal-agent binary).
 	Image string
+
+	// RunnerImage is the image holding /usr/local/bin/meitheal-agent (and
+	// optional opencode) used by the meitheal-inject initContainer whenever
+	// Image is a repository-owned dev image that differs from RunnerImage.
+	RunnerImage string
+
+	// ImagePullSecrets names pull secrets attached to the coder Job pod.
+	ImagePullSecrets []string
+
+	// CachePVCName names an optional PersistentVolumeClaim mounted at
+	// CacheMountPath for multi-language dependency caches.
+	CachePVCName string
+
+	// CacheMountPath is where CachePVCName is mounted (defaults to "/cache").
+	CacheMountPath string
+
+	// WorkspaceEnv appends non-secret env vars from WorkspaceSpec.Env.
+	WorkspaceEnv []corev1.EnvVar
+
+	// TurnStreamBindAddress, when non-empty (for example "0.0.0.0:8082"),
+	// starts a live TurnStream HTTP server inside the coder Job pod.
+	TurnStreamBindAddress string
+
+	// TurnStreamTokenSecret optionally names a Secret (key "token") projected
+	// as MEITHEAL_TURN_STREAM_TOKEN inside the coder Job pod.
+	TurnStreamTokenSecret string
 
 	// ServiceAccountName runs the Job pod under a least-privilege SA.
 	// Empty omits the field (pod runs under the namespace default SA).
@@ -281,6 +306,21 @@ func (r *RunCoderJob) Submit(ctx context.Context, req agent.CoderJobRequest) (ag
 	if req.Image != "" {
 		sub.Cfg.Image = req.Image
 	}
+	if req.RunnerImage != "" {
+		sub.Cfg.RunnerImage = req.RunnerImage
+	}
+	if req.Workspace != nil {
+		if len(req.Workspace.ImagePullSecrets) > 0 {
+			sub.Cfg.ImagePullSecrets = append([]string(nil), req.Workspace.ImagePullSecrets...)
+		}
+		if req.Workspace.CachePVCName != "" {
+			sub.Cfg.CachePVCName = req.Workspace.CachePVCName
+			sub.Cfg.CacheMountPath = req.Workspace.EffectiveCacheMountPath()
+		}
+		if len(req.Workspace.Env) > 0 {
+			sub.Cfg.WorkspaceEnv = append([]corev1.EnvVar(nil), req.Workspace.Env...)
+		}
+	}
 	if req.ServiceAccountName != "" {
 		sub.Cfg.ServiceAccountName = req.ServiceAccountName
 	}
@@ -334,11 +374,30 @@ func (r *RunCoderJob) Run(ctx context.Context, args RunCoderJobArgs) (CoderJobRe
 	cfg := applyCoderConfigDefaults(r.Cfg)
 	jobName := cfg.NameFn(args.TaskName)
 
+	cacheMountPath := cfg.CacheMountPath
+	if cacheMountPath == "" {
+		cacheMountPath = "/cache"
+	}
+	cacheBase := "/workspace/.cache"
+	if cfg.CachePVCName != "" {
+		cacheBase = cacheMountPath
+	}
+	injectBinary := cfg.RunnerImage != "" && cfg.RunnerImage != cfg.Image
+
 	rendered, err := renderCoderJob(coderRendererInput{
 		AttemptKey:              args.AttemptKey,
 		Name:                    jobName,
 		Namespace:               cfg.Namespace,
 		Image:                   cfg.Image,
+		RunnerImage:             cfg.RunnerImage,
+		InjectBinary:            injectBinary,
+		ImagePullSecrets:        cfg.ImagePullSecrets,
+		CachePVCName:            cfg.CachePVCName,
+		CacheMountPath:          cacheMountPath,
+		CacheBase:               cacheBase,
+		WorkspaceEnv:            cfg.WorkspaceEnv,
+		TurnStreamBindAddress:   cfg.TurnStreamBindAddress,
+		TurnStreamTokenSecret:   cfg.TurnStreamTokenSecret,
 		TaskName:                args.TaskName,
 		TaskNamespace:           args.TaskNamespace,
 		ServiceAccountName:      cfg.ServiceAccountName,
@@ -575,6 +634,15 @@ type coderRendererInput struct {
 	Name                    string
 	Namespace               string
 	Image                   string
+	RunnerImage             string
+	InjectBinary            bool
+	ImagePullSecrets        []string
+	CachePVCName            string
+	CacheMountPath          string
+	CacheBase               string
+	WorkspaceEnv            []corev1.EnvVar
+	TurnStreamBindAddress   string
+	TurnStreamTokenSecret   string
 	TaskName                string
 	TaskNameLabel           string
 	TaskNamespace           string
@@ -619,6 +687,12 @@ func renderCoderJob(in coderRendererInput) (*batchv1.Job, error) {
 	if in.GitCredentialsSecretKey == "" {
 		in.GitCredentialsSecretKey = "token"
 	}
+	if in.CacheBase == "" {
+		in.CacheBase = "/workspace/.cache"
+	}
+	if in.CacheMountPath == "" {
+		in.CacheMountPath = "/cache"
+	}
 	tmpl, err := template.New("coder-job").Parse(coderJobTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("parse template: %w", err)
@@ -632,10 +706,24 @@ func renderCoderJob(in coderRendererInput) (*batchv1.Job, error) {
 		return nil, fmt.Errorf("unmarshal job: %w", err)
 	}
 	applyResourceOverrides(&job, in.Resources)
+	applyWorkspaceEnv(&job, in.WorkspaceEnv)
 	if in.OwnerReference != nil {
 		job.OwnerReferences = []metav1.OwnerReference{*in.OwnerReference}
 	}
 	return &job, nil
+}
+
+func applyWorkspaceEnv(job *batchv1.Job, env []corev1.EnvVar) {
+	if len(env) == 0 || len(job.Spec.Template.Spec.Containers) == 0 {
+		return
+	}
+	c := &job.Spec.Template.Spec.Containers[0]
+	for _, ev := range env {
+		if ev.Name == "" || ev.ValueFrom != nil {
+			continue
+		}
+		c.Env = append(c.Env, corev1.EnvVar{Name: ev.Name, Value: ev.Value})
+	}
 }
 
 // applyResourceOverrides folds a per-Agent ResourceRequirements override

@@ -223,6 +223,15 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              ciRegistrationGraceSeconds:
+                description: |-
+                  CIRegistrationGraceSeconds sets how long to wait after pushing before
+                  treating zero observed CI check-runs as "no CI configured" (nil defaults
+                  to 45s).
+                format: int32
+                maximum: 600
+                minimum: 0
+                type: integer
               coderAgentRef:
                 description: |-
                   CoderAgentRef is required when Issues is set: names the same-
@@ -358,6 +367,12 @@ spec:
                   Go gate, so a Workload-driven source (a work-queue bridge) cannot run
                   Meitheal on non-Go repositories even though the language presets exist.
                 properties:
+                  checkCommand:
+                    description: |-
+                      CheckCommand is an optional single repo-defined verification hook
+                      (for example "./scripts/check.sh" or "make check") executed before any
+                      granular Commands entries.
+                    type: string
                   commands:
                     description: |-
                       Commands overrides the preset commands. Only non-empty fields
@@ -381,13 +396,22 @@ spec:
                         description: Test is the command that runs the test suite.
                         type: string
                     type: object
+                  companionPaths:
+                    description: |-
+                      CompanionPaths lists optional repo-relative path prefixes or file names
+                      (for example "Cargo.lock", "package-lock.json", "charts/") allowed as
+                      companion edits alongside spec.payload.ownedFiles.
+                    items:
+                      type: string
+                    type: array
                   image:
                     description: Image is the container image used to run the gate
                       checks.
                     type: string
                   language:
-                    description: Language selects the built-in preset. Defaults to
-                      "go" when empty.
+                    description: |-
+                      Language selects the built-in preset. Defaults to "generic" when empty
+                      (or "go" when LegacyForemanChecks is true).
                     enum:
                     - go
                     - python
@@ -395,6 +419,14 @@ spec:
                     - node
                     - generic
                     type: string
+                  legacyForemanChecks:
+                    description: |-
+                      LegacyForemanChecks opts a repository into the legacy Foreman Go/LLMKube
+                      static-analysis and grounding rail suite (RunCoderGate, rbac/importgraph/
+                      mutation/claim/grounding rails, and LLMKube DefaultGateChecks).
+                      Defaults to false so arbitrary-language repositories run only universal
+                      invariants plus their own CheckCommand / Commands.
+                    type: boolean
                   placement:
                     description: |-
                       Placement controls where the gate Job runs and what it is given:
@@ -2857,6 +2889,14 @@ spec:
                   format: int32
                   type: integer
                 type: array
+              maxCIIterations:
+                description: |-
+                  MaxCIIterations caps automatic CI-fix rounds when WaitForCI is enabled
+                  (nil defaults to 2; 0 fails without auto-fixing).
+                format: int32
+                maximum: 10
+                minimum: 0
+                type: integer
               maxReviewIterations:
                 description: |-
                   MaxReviewIterations bounds how many fix iterations the
@@ -2960,6 +3000,12 @@ spec:
                         only, so a mixed-language pipeline can gate each step differently.
                         Unset falls back to WorkloadSpec.GateProfile, then to the "go" preset.
                       properties:
+                        checkCommand:
+                          description: |-
+                            CheckCommand is an optional single repo-defined verification hook
+                            (for example "./scripts/check.sh" or "make check") executed before any
+                            granular Commands entries.
+                          type: string
                         commands:
                           description: |-
                             Commands overrides the preset commands. Only non-empty fields
@@ -2986,13 +3032,22 @@ spec:
                                 suite.
                               type: string
                           type: object
+                        companionPaths:
+                          description: |-
+                            CompanionPaths lists optional repo-relative path prefixes or file names
+                            (for example "Cargo.lock", "package-lock.json", "charts/") allowed as
+                            companion edits alongside spec.payload.ownedFiles.
+                          items:
+                            type: string
+                          type: array
                         image:
                           description: Image is the container image used to run the
                             gate checks.
                           type: string
                         language:
-                          description: Language selects the built-in preset. Defaults
-                            to "go" when empty.
+                          description: |-
+                            Language selects the built-in preset. Defaults to "generic" when empty
+                            (or "go" when LegacyForemanChecks is true).
                           enum:
                           - go
                           - python
@@ -3000,6 +3055,14 @@ spec:
                           - node
                           - generic
                           type: string
+                        legacyForemanChecks:
+                          description: |-
+                            LegacyForemanChecks opts a repository into the legacy Foreman Go/LLMKube
+                            static-analysis and grounding rail suite (RunCoderGate, rbac/importgraph/
+                            mutation/claim/grounding rails, and LLMKube DefaultGateChecks).
+                            Defaults to false so arbitrary-language repositories run only universal
+                            invariants plus their own CheckCommand / Commands.
+                          type: boolean
                         placement:
                           description: |-
                             Placement controls where the gate Job runs and what it is given:
@@ -5891,6 +5954,14 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              runtime:
+                description: |-
+                  Runtime optionally overrides the Agent runner ("native" or "opencode-serve")
+                  for child AgenticTasks emitted by this Workload.
+                enum:
+                - native
+                - opencode-serve
+                type: string
               scanGate:
                 description: |-
                   ScanGate is the default container-image scan gate applied to every
@@ -5983,6 +6054,212 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              waitForCI:
+                description: |-
+                  WaitForCI, when true, watches the repository's real GitHub Actions /
+                  commit status checks after a Draft PR is opened, feeds failing CI logs
+                  back into automatic coder fix rounds up to MaxCIIterations, and marks
+                  the PR Ready for Review once all checks pass.
+                type: boolean
+              workspace:
+                description: |-
+                  Workspace configures the repository-owned dev container image, persistent
+                  dependency cache PVC, and setup hook propagated onto child AgenticTasks.
+                properties:
+                  cacheMountPath:
+                    description: |-
+                      CacheMountPath is the directory where CachePVCName is mounted inside
+                      the workspace container. Defaults to "/cache".
+                    type: string
+                  cachePVCName:
+                    description: |-
+                      CachePVCName names an existing PersistentVolumeClaim in the task
+                      namespace mounted for persistent multi-language dependency caches
+                      (Go modules/build cache, Cargo, npm, uv/pip, envtest assets).
+                    type: string
+                  env:
+                    description: Env appends non-secret environment variables to the
+                      workspace container.
+                    items:
+                      description: EnvVar represents an environment variable present
+                        in a Container.
+                      properties:
+                        name:
+                          description: |-
+                            Name of the environment variable.
+                            May consist of any printable ASCII characters except '='.
+                          type: string
+                        value:
+                          description: |-
+                            Variable references $(VAR_NAME) are expanded
+                            using the previously defined environment variables in the container and
+                            any service environment variables. If a variable cannot be resolved,
+                            the reference in the input string will be unchanged. Double $$ are reduced
+                            to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                            "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                            Escaped references will never be expanded, regardless of whether the variable
+                            exists or not.
+                            Defaults to "".
+                          type: string
+                        valueFrom:
+                          description: Source for the environment variable's value.
+                            Cannot be used if value is not empty.
+                          properties:
+                            configMapKeyRef:
+                              description: Selects a key of a ConfigMap.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the ConfigMap or its
+                                    key must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fieldRef:
+                              description: |-
+                                Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                                spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                              properties:
+                                apiVersion:
+                                  description: Version of the schema the FieldPath
+                                    is written in terms of, defaults to "v1".
+                                  type: string
+                                fieldPath:
+                                  description: Path of the field to select in the
+                                    specified API version.
+                                  type: string
+                              required:
+                              - fieldPath
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fileKeyRef:
+                              description: |-
+                                FileKeyRef selects a key of the env file.
+                                Requires the EnvFiles feature gate to be enabled.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key within the env file. An invalid key will prevent the pod from starting.
+                                    The keys defined within a source may consist of any printable ASCII characters except '='.
+                                    During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
+                                  type: string
+                                optional:
+                                  default: false
+                                  description: |-
+                                    Specify whether the file or its key must be defined. If the file or key
+                                    does not exist, then the env var is not published.
+                                    If optional is set to true and the specified key does not exist,
+                                    the environment variable will not be set in the Pod's containers.
+
+                                    If optional is set to false and the specified key does not exist,
+                                    an error will be returned during Pod creation.
+                                  type: boolean
+                                path:
+                                  description: |-
+                                    The path within the volume from which to select the file.
+                                    Must be relative and may not contain the '..' path or start with '..'.
+                                  type: string
+                                volumeName:
+                                  description: The name of the volume mount containing
+                                    the env file.
+                                  type: string
+                              required:
+                              - key
+                              - path
+                              - volumeName
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            resourceFieldRef:
+                              description: |-
+                                Selects a resource of the container: only resources limits and requests
+                                (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                              properties:
+                                containerName:
+                                  description: 'Container name: required for volumes,
+                                    optional for env vars'
+                                  type: string
+                                divisor:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: Specifies the output format of the
+                                    exposed resources, defaults to "1"
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                resource:
+                                  description: 'Required: resource to select'
+                                  type: string
+                              required:
+                              - resource
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            secretKeyRef:
+                              description: Selects a key of a secret in the pod's
+                                namespace
+                              properties:
+                                key:
+                                  description: The key of the secret to select from.  Must
+                                    be a valid secret key.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the Secret or its key
+                                    must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                          type: object
+                      required:
+                      - name
+                      type: object
+                    type: array
+                  image:
+                    description: |-
+                      Image is the repository-owned dev/build container image (for example
+                      "golang:1.27", "rust:1.85", "node:22", or a repo devcontainer image).
+                      When set on a Job-mode coder task, Meitheal injects its runner binary
+                      via an initContainer and executes inside this image instead of the
+                      Agent's static execution image.
+                    type: string
+                  imagePullSecrets:
+                    description: |-
+                      ImagePullSecrets names image pull secrets in the task namespace used
+                      to pull private repository dev images.
+                    items:
+                      type: string
+                    type: array
+                  setupCommand:
+                    description: |-
+                      SetupCommand is an optional one-shot shell command executed inside the
+                      cloned repository before the coding loop starts (for example
+                      "mise install" or "make setup-envtest").
+                    type: string
+                type: object
             required:
             - intent
             type: object
@@ -6083,6 +6360,28 @@ spec:
                 - contract
                 - slices
                 type: object
+              ciFailureSummary:
+                description: CIFailureSummary records the latest failing CI check
+                  summary/log snippet.
+                type: string
+              ciGraceStartedAt:
+                description: |-
+                  CIGraceStartedAt records when the current HeadSHA entered VerifyingCI
+                  so the reconciler waits CIRegistrationGraceSeconds before treating zero
+                  check-runs as no-CI.
+                format: date-time
+                type: string
+              ciIteration:
+                description: |-
+                  CIIteration counts how many automatic CI-fix coder rounds have been
+                  dispatched for this Workload.
+                format: int32
+                type: integer
+              ciState:
+                description: |-
+                  CIState tracks the operator's real-CI watch state: Watching, Fixing,
+                  Passed, or Failed.
+                type: string
               conditions:
                 description: 'Conditions track standard signals: Planned, Dispatched,
                   Completed.'
@@ -6163,6 +6462,15 @@ spec:
                 description: FailedTasks counts child tasks in phase Failed.
                 format: int32
                 type: integer
+              headBranch:
+                description: HeadBranch records the pushed PR branch name for CI-fix
+                  re-dispatches.
+                type: string
+              headSHA:
+                description: |-
+                  HeadSHA records the latest pushed commit SHA observed across coder tasks,
+                  used by the VerifyingCI phase to poll GitHub check-runs and statuses.
+                type: string
               incompleteTasks:
                 description: |-
                   IncompleteTasks counts child tasks that reached Phase=Succeeded
@@ -6185,6 +6493,7 @@ spec:
                 - Planning
                 - Planned
                 - Dispatched
+                - VerifyingCI
                 - Completed
                 - Failed
                 type: string
@@ -6193,6 +6502,16 @@ spec:
                   PlannerModel records which frontier model the planner actually used
                   for this workload. Set after the planner runs.
                 type: string
+              pullRequestNodeID:
+                description: |-
+                  PullRequestNodeID records the GitHub GraphQL node ID of the opened PR,
+                  used to mark a Draft PR Ready for Review once CI passes.
+                type: string
+              pullRequestNumber:
+                description: PullRequestNumber records the GitHub PR number when a
+                  PR was opened.
+                format: int32
+                type: integer
               pullRequestURL:
                 description: |-
                   PullRequestURL records the GitHub pull request URL opened by a terminal

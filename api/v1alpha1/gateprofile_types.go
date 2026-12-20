@@ -65,12 +65,35 @@ type GateCommands struct {
 }
 
 // GateProfile declares the gate commands, container image, and source
-// file extensions for a given language. It is consumed in a later slice
-// by the gate executor; for now it is a declarative configuration only.
+// file extensions for a given language. By default (v0.2+) Meitheal enforces
+// only universal, language-agnostic invariants (ownedFiles scope, git hygiene,
+// repo-defined check commands, and budgets); legacy Foreman Go-specific AST
+// and prompt-grounding rails are opt-in via LegacyForemanChecks.
 type GateProfile struct {
-	// Language selects the built-in preset. Defaults to "go" when empty.
+	// Language selects the built-in preset. Defaults to "generic" when empty
+	// (or "go" when LegacyForemanChecks is true).
 	// +optional
 	Language GateLanguage `json:"language,omitempty"`
+
+	// CheckCommand is an optional single repo-defined verification hook
+	// (for example "./scripts/check.sh" or "make check") executed before any
+	// granular Commands entries.
+	// +optional
+	CheckCommand string `json:"checkCommand,omitempty"`
+
+	// LegacyForemanChecks opts a repository into the legacy Foreman Go/LLMKube
+	// static-analysis and grounding rail suite (RunCoderGate, rbac/importgraph/
+	// mutation/claim/grounding rails, and LLMKube DefaultGateChecks).
+	// Defaults to false so arbitrary-language repositories run only universal
+	// invariants plus their own CheckCommand / Commands.
+	// +optional
+	LegacyForemanChecks *bool `json:"legacyForemanChecks,omitempty"`
+
+	// CompanionPaths lists optional repo-relative path prefixes or file names
+	// (for example "Cargo.lock", "package-lock.json", "charts/") allowed as
+	// companion edits alongside spec.payload.ownedFiles.
+	// +optional
+	CompanionPaths []string `json:"companionPaths,omitempty"`
 
 	// Image is the container image used to run the gate checks.
 	// +optional
@@ -189,6 +212,16 @@ type ResolvedGate struct {
 	// means tests sit beside the code they cover.
 	TestLayout TestLayout `json:"testLayout,omitempty"`
 
+	// CheckCommand is the single repo-defined check hook, if configured.
+	CheckCommand string `json:"checkCommand,omitempty"`
+
+	// LegacyForemanChecks reports whether the legacy Foreman Go rail suite
+	// was explicitly enabled on this profile.
+	LegacyForemanChecks bool `json:"legacyForemanChecks,omitempty"`
+
+	// CompanionPaths carries any repo-configured companion allowlist entries.
+	CompanionPaths []string `json:"companionPaths,omitempty"`
+
 	// Format is the command that checks source formatting.
 	Format string `json:"format"`
 
@@ -262,30 +295,44 @@ var builtInPresets = map[GateLanguage]GateProfile{
 	},
 }
 
+// UsesLegacyForemanChecks reports whether this profile explicitly opts into
+// the legacy Foreman Go/LLMKube rail suite. Nil or false means universal
+// language-agnostic gates only.
+func (p *GateProfile) UsesLegacyForemanChecks() bool {
+	return p != nil && p.LegacyForemanChecks != nil && *p.LegacyForemanChecks
+}
+
 // Resolve merges the GateProfile with its language preset and returns
 // the concrete ResolvedGate. A nil receiver or an empty/unset Language
-// resolves to the "go" preset. Only non-empty fields from the profile
-// override the preset; empty fields keep the preset value.
+// resolves to the "generic" preset (language-agnostic by default), unless
+// LegacyForemanChecks is explicitly true (in which case it resolves to "go").
+// Only non-empty fields from the profile override the preset; empty fields
+// keep the preset value.
 //
 // Resolve is a pure function with no I/O.
 func (p *GateProfile) Resolve() ResolvedGate {
-	// Pick the preset. Nil receiver or empty language defaults to "go".
-	preset := builtInPresets[GateLanguageGo]
+	// Pick the preset. Nil receiver or empty language defaults to "generic"
+	// unless LegacyForemanChecks is explicitly enabled.
+	preset := builtInPresets[GateLanguageGeneric]
 	if p != nil {
-		if p.Language != "" {
+		switch {
+		case p.Language != "":
 			preset = builtInPresets[p.Language]
+		case p.UsesLegacyForemanChecks():
+			preset = builtInPresets[GateLanguageGo]
 		}
 	}
 
 	resolved := ResolvedGate{
-		Image:            preset.Image,
-		SourceExtensions: preset.SourceExtensions,
-		TestLayout:       preset.TestLayout,
-		Format:           preset.Commands.Format,
-		Lint:             preset.Commands.Lint,
-		Build:            preset.Commands.Build,
-		Test:             preset.Commands.Test,
-		CodegenCheck:     preset.Commands.CodegenCheck,
+		Image:               preset.Image,
+		SourceExtensions:    preset.SourceExtensions,
+		TestLayout:          preset.TestLayout,
+		LegacyForemanChecks: p.UsesLegacyForemanChecks(),
+		Format:              preset.Commands.Format,
+		Lint:                preset.Commands.Lint,
+		Build:               preset.Commands.Build,
+		Test:                preset.Commands.Test,
+		CodegenCheck:        preset.Commands.CodegenCheck,
 	}
 
 	if p == nil {
@@ -293,6 +340,10 @@ func (p *GateProfile) Resolve() ResolvedGate {
 	}
 
 	resolved.Placement = p.Placement
+	resolved.CheckCommand = p.CheckCommand
+	if len(p.CompanionPaths) > 0 {
+		resolved.CompanionPaths = append([]string(nil), p.CompanionPaths...)
+	}
 
 	// Overlay explicit overrides from the profile.
 	if p.Image != "" {

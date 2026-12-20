@@ -40,6 +40,13 @@ const DefaultTimeout = 10 * time.Second
 type Result struct {
 	// URL is the pull request's html_url (existing or just created).
 	URL string
+	// Number is the pull request number when returned by the API.
+	Number int
+	// NodeID is the pull request's GitHub GraphQL node_id (used by
+	// MarkPRReadyForReview to convert a Draft PR to Ready once CI passes).
+	NodeID string
+	// Draft reports whether the pull request is currently in draft state.
+	Draft bool
 	// Created is false when a PR for the head branch already existed
 	// (including losing a create race to a concurrent reviewer task).
 	Created bool
@@ -92,23 +99,27 @@ func (c *Client) EnsurePR(
 		return nil, fmt.Errorf("githubpr: title is required")
 	}
 
-	if existing, err := c.findByHead(ctx, owner, repo, head, token); err != nil {
+	if existing, err := c.FindPRByHead(ctx, owner, repo, head, token); err != nil {
 		return nil, err
-	} else if existing != "" {
-		return &Result{URL: existing, Created: false}, nil
+	} else if existing != nil && existing.URL != "" {
+		existing.Created = false
+		return existing, nil
 	}
 
 	created, err := c.create(ctx, owner, repo, head, base, title, body, draft, token)
 	if err == nil {
-		return &Result{URL: created, Created: true}, nil
+		created.Created = true
+		return created, nil
 	}
 	// Create race: a concurrent reviewer task (multiple reviewers GO on
 	// the same Workload) created it between our list and our POST.
 	// GitHub answers 422; resolve to the winner's PR.
 	var httpErr *HTTPError
 	if isAlreadyExists(err, &httpErr) {
-		if existing, findErr := c.findByHead(ctx, owner, repo, head, token); findErr == nil && existing != "" {
-			return &Result{URL: existing, Created: false}, nil
+		existing, findErr := c.FindPRByHead(ctx, owner, repo, head, token)
+		if findErr == nil && existing != nil && existing.URL != "" {
+			existing.Created = false
+			return existing, nil
 		}
 	}
 	return nil, err
@@ -138,7 +149,9 @@ func (c *Client) base() string {
 	return "https://api.github.com"
 }
 
-func (c *Client) findByHead(ctx context.Context, owner, repo, head, token string) (string, error) {
+// FindPRByHead resolves an existing open or merged PR for head, returning its
+// URL, number, GraphQL node_id, and draft status (or nil when none exists).
+func (c *Client) FindPRByHead(ctx context.Context, owner, repo, head, token string) (*Result, error) {
 	// A cross-fork head arrives pre-qualified ("forkOwner:branch") and is
 	// used verbatim; a same-repo head is qualified with the base owner so
 	// the filter cannot match another fork's identically-named branch.
@@ -150,34 +163,29 @@ func (c *Client) findByHead(ctx context.Context, owner, repo, head, token string
 		c.base(), owner, repo, url.QueryEscape(filter))
 	// merged_at, not merged: the LIST endpoint returns GitHub's
 	// "pull request simple" object, which carries merged_at but has no
-	// merged field at all. Decoding `merged` here always yields false, so
-	// every merged PR would fall through to the closed-unmerged path and
-	// be duplicated. Verified against the live API: /pulls?state=all has
-	// merged_at and no merged key; only /pulls/{number} carries merged.
+	// merged field at all.
 	var prs []struct {
+		Number   int     `json:"number"`
+		NodeID   string  `json:"node_id"`
+		Draft    bool    `json:"draft"`
 		HTMLURL  string  `json:"html_url"`
 		State    string  `json:"state"`
 		MergedAt *string `json:"merged_at"`
 	}
 	if err := c.getJSON(ctx, target, token, &prs); err != nil {
-		return "", fmt.Errorf("githubpr: list by head: %w", err)
+		return nil, fmt.Errorf("githubpr: list by head: %w", err)
 	}
-	// state=all carries no open-first ordering guarantee; when a closed
-	// PR and an open one share the head, the open one is the artifact.
 	for _, pr := range prs {
 		if pr.State == "open" {
-			return pr.HTMLURL, nil
+			return &Result{URL: pr.HTMLURL, Number: pr.Number, NodeID: pr.NodeID, Draft: pr.Draft}, nil
 		}
 	}
-	// A merged PR is a terminal artifact — nothing to do.
 	for _, pr := range prs {
 		if pr.MergedAt != nil {
-			return pr.HTMLURL, nil
+			return &Result{URL: pr.HTMLURL, Number: pr.Number, NodeID: pr.NodeID, Draft: pr.Draft}, nil
 		}
 	}
-	// Only closed-unmerged PRs exist; treat as absent so EnsurePR
-	// creates a fresh PR (the branch still exists, so GitHub allows it).
-	return "", nil
+	return nil, nil
 }
 
 // UpdatePR PATCHes the body of the pull request for head, so a fix cycle
@@ -250,43 +258,48 @@ func prNumberForHead(ctx context.Context, c *Client, owner, repo, head, token st
 
 func (c *Client) create(
 	ctx context.Context, owner, repo, head, base, title, body string, draft bool, token string,
-) (string, error) {
+) (*Result, error) {
 	target := fmt.Sprintf("%s/repos/%s/%s/pulls", c.base(), owner, repo)
-	// draft is a JSON boolean on GitHub's create-PR API; it must be a real
-	// field of the payload, not a hard-coded constant, so a future
-	// non-draft caller can thread a different value through.
 	payload := map[string]any{
 		"title": title, "head": head, "base": base, "body": body,
 		"draft": draft,
 	}
 	blob, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("githubpr: marshal: %w", err)
+		return nil, fmt.Errorf("githubpr: marshal: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(blob))
 	if err != nil {
-		return "", fmt.Errorf("githubpr: build request: %w", err)
+		return nil, fmt.Errorf("githubpr: build request: %w", err)
 	}
 	c.headers(req, token)
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("githubpr: http: %w", err)
+		return nil, fmt.Errorf("githubpr: http: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return "", fmt.Errorf("githubpr: read body: %w", err)
+		return nil, fmt.Errorf("githubpr: read body: %w", err)
 	}
 	if resp.StatusCode != http.StatusCreated {
-		return "", &HTTPError{StatusCode: resp.StatusCode, Body: string(raw)}
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: string(raw)}
 	}
 	var pr struct {
+		Number  int    `json:"number"`
+		NodeID  string `json:"node_id"`
+		Draft   bool   `json:"draft"`
 		HTMLURL string `json:"html_url"`
 	}
 	if err := json.Unmarshal(raw, &pr); err != nil {
-		return "", fmt.Errorf("githubpr: decode created PR: %w", err)
+		return nil, fmt.Errorf("githubpr: decode created PR: %w", err)
 	}
-	return pr.HTMLURL, nil
+	return &Result{
+		URL:    pr.HTMLURL,
+		Number: pr.Number,
+		NodeID: pr.NodeID,
+		Draft:  pr.Draft,
+	}, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, target, token string, out any) error {

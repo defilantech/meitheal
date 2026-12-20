@@ -208,10 +208,6 @@ func (s *Server) resolveTaskStreamURL(ctx context.Context, task *meithealv1alpha
 	if s.StreamEndpointResolver != nil {
 		return s.StreamEndpointResolver(ctx, task)
 	}
-	nodeName := strings.TrimSpace(task.Status.AssignedNode)
-	if nodeName == "" {
-		return "", nil
-	}
 	port := s.TurnStreamPort
 	if port <= 0 {
 		port = defaultTurnStreamPort
@@ -219,6 +215,29 @@ func (s *Server) resolveTaskStreamURL(ctx context.Context, task *meithealv1alpha
 	taskKey := task.Namespace + "/" + task.Name
 	q := url.Values{}
 	q.Set("task", taskKey)
+
+	// Job-mode coder tasks stream live directly from their Kubernetes Job Pod
+	// when TurnStream is enabled inside the coder container.
+	if jobName := strings.TrimSpace(task.Status.JobName); jobName != "" {
+		var pods corev1.PodList
+		if err := s.apiReader().List(ctx, &pods,
+			client.InNamespace(task.Namespace),
+			client.MatchingLabels{"job-name": jobName},
+		); err == nil {
+			for i := range pods.Items {
+				p := &pods.Items[i]
+				if p.Status.Phase == corev1.PodRunning && strings.TrimSpace(p.Status.PodIP) != "" {
+					hostPort := net.JoinHostPort(strings.TrimSpace(p.Status.PodIP), strconv.Itoa(port))
+					return fmt.Sprintf("http://%s/stream?%s", hostPort, q.Encode()), nil
+				}
+			}
+		}
+	}
+
+	nodeName := strings.TrimSpace(task.Status.AssignedNode)
+	if nodeName == "" {
+		return "", nil
+	}
 
 	// Off-cluster FleetNodes advertise a TailscaleAddr; in-cluster agents use
 	// the pod name as their FleetNode identity so we look up the Pod IP.

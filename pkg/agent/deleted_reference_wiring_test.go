@@ -127,7 +127,9 @@ func drRefExecute(t *testing.T, seedRel, seedBody, postBody string) *meithealage
 	root := t.TempDir()
 	bare := drRefSeed(t, root, seedRel, seedBody)
 	oaiSrv := scriptedOAI(t, []string{submitGoBody})
+	legacyTrue := true
 	agent, task := taskAndAgent("dr-ref")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(agent, task).Build()
 	reg := &drRefRegistry{file: seedRel, postBody: postBody}
 	e := &meithealagent.NativeAgentLoopExecutor{

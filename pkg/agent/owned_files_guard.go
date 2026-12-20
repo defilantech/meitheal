@@ -38,13 +38,29 @@ func wrapOwnedFilesGate(
 	ownedFiles []string,
 	run commandRunner,
 ) TerminalVerifier {
+	return wrapOwnedFilesGateWithProfile(base, workspace, baseSHA, ownedFiles, nil, run)
+}
+
+// wrapOwnedFilesGateWithProfile enforces spec.payload.ownedFiles while honoring
+// any repo-configured GateProfile.CompanionPaths allowlist entries.
+func wrapOwnedFilesGateWithProfile(
+	base TerminalVerifier,
+	workspace, baseSHA string,
+	ownedFiles []string,
+	profile *meithealv1alpha1.GateProfile,
+	run commandRunner,
+) TerminalVerifier {
 	if len(ownedFiles) == 0 {
 		return base
+	}
+	var companions []string
+	if profile != nil && len(profile.CompanionPaths) > 0 {
+		companions = profile.CompanionPaths
 	}
 	return func(ctx context.Context, terminal *ToolResult, history []oai.Message) (bool, string, error) {
 		if terminal != nil {
 			if v, _ := normalizeModelVerdict(terminal.Verdict); v == meithealv1alpha1.AgenticTaskVerdictGo {
-				violations := checkOwnedFilesScope(ctx, workspace, baseSHA, ownedFiles, run)
+				violations := checkOwnedFilesScopeWithCompanions(ctx, workspace, baseSHA, ownedFiles, companions, run)
 				if len(violations) > 0 {
 					return false, formatOwnedFilesFeedback(violations, ownedFiles), nil
 				}
@@ -57,13 +73,10 @@ func wrapOwnedFilesGate(
 	}
 }
 
-// checkOwnedFilesScope inspects modified and untracked files in workspace
-// (relative to baseSHA when set, plus working-tree changes) and returns any
-// sorted paths that fall outside ownedFiles (and allowed generated companions).
-func checkOwnedFilesScope(
+func checkOwnedFilesScopeWithCompanions(
 	ctx context.Context,
 	workspace, baseSHA string,
-	ownedFiles []string,
+	ownedFiles, extraCompanions []string,
 	run commandRunner,
 ) []string {
 	if len(ownedFiles) == 0 || run == nil {
@@ -95,13 +108,34 @@ func checkOwnedFilesScope(
 
 	var violations []string
 	for p := range changed {
-		if pathAllowedByOwnedFiles(p, ownedFiles, allowGoCompanions, allowAPICompanions) {
+		if pathAllowedByOwnedFiles(p, ownedFiles, allowGoCompanions, allowAPICompanions) ||
+			pathAllowedByCompanions(p, extraCompanions) {
 			continue
 		}
 		violations = append(violations, p)
 	}
 	sort.Strings(violations)
 	return violations
+}
+
+func pathAllowedByCompanions(p string, companions []string) bool {
+	for _, raw := range companions {
+		trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "./")
+		trimmed = strings.ReplaceAll(trimmed, "\\", "/")
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasSuffix(trimmed, "/") && strings.HasPrefix(p, trimmed) {
+			return true
+		}
+		if p == path.Clean(trimmed) || path.Base(p) == trimmed {
+			return true
+		}
+		if matched, err := path.Match(trimmed, p); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeRelPath(raw string) string {
