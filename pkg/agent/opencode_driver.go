@@ -51,8 +51,9 @@ const (
 	openCodePolicyAsk           = "ask"
 )
 
-// executeAgentLoop dispatches between the built-in native Go loop and the
-// direct `opencode serve` driver based on Agent.spec.runtime.
+// executeAgentLoop dispatches through the pluggable RunnerRegistry based on
+// effectiveRuntime(task, agent) (task/board override -> Agent.spec.runtime ->
+// native).
 func (e *NativeAgentLoopExecutor) executeAgentLoop(
 	ctx context.Context,
 	task *meithealv1alpha1.AgenticTask,
@@ -63,17 +64,31 @@ func (e *NativeAgentLoopExecutor) executeAgentLoop(
 	cfg LoopConfig,
 	log logr.Logger,
 ) (*LoopResult, error) {
-	if agent.Spec.Runtime == meithealv1alpha1.ExecutorRuntimeOpenCodeServe {
-		driver := &OpenCodeDriver{Client: e.Client}
-		return driver.Run(ctx, task, agent, endpoint, workspace, userPrompt, log)
+	reg := e.Runners
+	if reg == nil {
+		reg = NewRunnerRegistry(nativeLoopRunner{}, openCodeRunner{exec: e})
 	}
-	return loop.Run(ctx, cfg)
+	runner, err := reg.Resolve(effectiveRuntime(task, agent))
+	if err != nil {
+		return nil, err
+	}
+	return runner.Run(ctx, RunnerRequest{
+		Task:       task,
+		Agent:      agent,
+		Endpoint:   endpoint,
+		Workspace:  workspace,
+		UserPrompt: userPrompt,
+		Loop:       loop,
+		LoopConfig: cfg,
+		Log:        log,
+	})
 }
 
 // OpenCodeDriver drives a loopback `opencode serve` process over its HTTP/SSE
 // API for one AgenticTask. It owns explicit /agent and /model selection,
 // deny-by-default permission evaluation, throttled AgenticTask LiveProgress
-// updates, and Decision-backed form.created relays.
+// updates, live TurnStream turn/progress callbacks, universal VerifyTerminal
+// gate retries, and Decision-backed form.created relays.
 type OpenCodeDriver struct {
 	// Client writes Decision CRs and LiveProgress status patches. Optional in
 	// standalone unit tests that do not exercise Kubernetes relays.
@@ -87,6 +102,28 @@ type OpenCodeDriver struct {
 	// the driver directly at an already-running server (used by wire-contract
 	// tests).
 	ServerURL string
+
+	// OpenCodeBin optionally overrides the default "opencode" binary path when
+	// Agent.spec.openCode.binaryPath is unset (for example "/meitheal-bin/opencode"
+	// injected into a repo-owned dev container).
+	OpenCodeBin string
+
+	// OnTurn streams completed OpenCode messages (thoughts, tool calls, tool
+	// outputs) to Meitheal's live TurnStream server.
+	OnTurn func(turn int, msgs []oai.Message)
+
+	// OnProgress emits live decoding/token heartbeat updates to TurnStream.
+	OnProgress func(turn int, progress oai.Progress)
+
+	// VerifyTerminal runs Meitheal's universal terminal verification gates
+	// (ownedFiles scope, git hygiene, repo check hook) when OpenCode settles
+	// on session.idle; failures are fed back into the same session up to
+	// MaxVerifyRetries times.
+	VerifyTerminal TerminalVerifier
+
+	// MaxVerifyRetries caps how many gate-failure fix messages are sent back
+	// to OpenCode before terminating with INCOMPLETE (CODER-GATE-FAILED).
+	MaxVerifyRetries int
 
 	// LiveProgressInterval throttles AgenticTask.status.liveProgress patches.
 	// Defaults to 5s.
@@ -129,10 +166,18 @@ func (d *OpenCodeDriver) Run(
 	workspace, userPrompt string,
 	log logr.Logger,
 ) (*LoopResult, error) {
-	if agent.Spec.OpenCode == nil || strings.TrimSpace(agent.Spec.OpenCode.AgentProfile) == "" {
+	oc := agent.Spec.OpenCode
+	if oc == nil {
+		// Allow board/task-level runtime override to opencode-serve without
+		// requiring every Agent CR to duplicate openCode defaults.
+		defaultProfile := "build"
+		if agent.Spec.Role == meithealv1alpha1.AgentRolePlanner || agent.Spec.Role == meithealv1alpha1.AgentRoleReviewer {
+			defaultProfile = "plan"
+		}
+		oc = &meithealv1alpha1.OpenCodeSpec{AgentProfile: defaultProfile}
+	} else if strings.TrimSpace(oc.AgentProfile) == "" {
 		return nil, fmt.Errorf("opencode-serve runtime requires spec.openCode.agentProfile")
 	}
-	oc := agent.Spec.OpenCode
 
 	modelID := strings.TrimSpace(oc.ModelAlias)
 	if modelID == "" {
@@ -144,7 +189,7 @@ func (d *OpenCodeDriver) Run(
 
 	baseURL := strings.TrimRight(d.ServerURL, "/")
 	if baseURL == "" {
-		procURL, cleanup, err := d.spawnServer(ctx, oc, endpoint, modelID, workspace, log)
+		procURL, cleanup, err := d.spawnServer(ctx, agent, oc, endpoint, modelID, workspace, log)
 		if err != nil {
 			return nil, err
 		}
@@ -157,12 +202,16 @@ func (d *OpenCodeDriver) Run(
 
 func (d *OpenCodeDriver) spawnServer(
 	ctx context.Context,
+	agent *meithealv1alpha1.Agent,
 	oc *meithealv1alpha1.OpenCodeSpec,
 	endpoint providerEndpoint,
 	modelID, workspace string,
 	log logr.Logger,
 ) (string, func(), error) {
 	bin := strings.TrimSpace(oc.BinaryPath)
+	if bin == "" {
+		bin = strings.TrimSpace(d.OpenCodeBin)
+	}
 	if bin == "" {
 		bin = "opencode"
 	}
@@ -178,7 +227,7 @@ func (d *OpenCodeDriver) spawnServer(
 		}
 	}
 
-	cfgDir, cfgPath, err := writeOpenCodeConfig(endpoint, modelID)
+	cfgDir, cfgPath, err := writeOpenCodeConfig(agent.Spec.Provider, endpoint, modelID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -220,7 +269,11 @@ func (d *OpenCodeDriver) spawnServer(
 	return baseURL, cleanup, nil
 }
 
-func writeOpenCodeConfig(endpoint providerEndpoint, modelID string) (string, string, error) {
+func writeOpenCodeConfig(
+	provider meithealv1alpha1.AgentProvider,
+	endpoint providerEndpoint,
+	modelID string,
+) (string, string, error) {
 	dir, err := os.MkdirTemp("", "meitheal-opencode-*")
 	if err != nil {
 		return "", "", fmt.Errorf("create opencode temp config dir: %w", err)
@@ -231,11 +284,20 @@ func writeOpenCodeConfig(endpoint providerEndpoint, modelID string) (string, str
 	if endpoint.apiKey != "" {
 		opts["apiKey"] = endpoint.apiKey
 	}
+	if endpoint.authHeader != "" {
+		opts["headers"] = map[string]string{
+			"Authorization": endpoint.authHeader,
+		}
+	}
+	npmPkg := "@ai-sdk/openai-compatible"
+	if provider == meithealv1alpha1.AgentProviderAnthropic {
+		npmPkg = "@ai-sdk/anthropic"
+	}
 	cfg := map[string]any{
 		"$schema": "https://opencode.ai/config.json",
 		"provider": map[string]any{
 			openCodeProviderID: map[string]any{
-				"npm":     "@ai-sdk/openai-compatible",
+				"npm":     npmPkg,
 				"name":    "Meitheal Gateway",
 				"options": opts,
 				"models": map[string]any{
@@ -356,14 +418,19 @@ func (d *OpenCodeDriver) driveSession(
 }
 
 type openCodeRunState struct {
-	sessionID    string
-	turns        int32
-	outputTokens int64
-	lastTool     string
-	lastProgress time.Time
-	finalText    strings.Builder
-	transcript   []oai.Message
-	formSeq      int
+	sessionID        string
+	turns            int32
+	outputTokens     int64
+	lastTool         string
+	lastProgress     time.Time
+	finalText        strings.Builder
+	reasoningBuf     strings.Builder
+	transcript       []oai.Message
+	emittedToolCalls map[string]bool
+	verifyAttempts   int
+	gateFailed       bool
+	gateOutput       string
+	formSeq          int
 }
 
 func (d *OpenCodeDriver) consumeEvents(
@@ -412,16 +479,22 @@ func (st *openCodeRunState) toLoopResult(verdict, summary string) *LoopResult {
 	if summary != "" {
 		st.transcript = append(st.transcript, oai.Message{Role: "assistant", Content: summary})
 	}
+	extra := map[string]any{
+		"runtime":      string(meithealv1alpha1.ExecutorRuntimeOpenCodeServe),
+		"outputTokens": st.outputTokens,
+	}
+	if st.gateFailed {
+		extra["outcome"] = "CODER-GATE-FAILED"
+		extra["gateAttempts"] = st.verifyAttempts
+		extra["gateOutput"] = st.gateOutput
+	}
 	return &LoopResult{
 		Transcript: st.transcript,
 		Turns:      turns,
 		Terminal: &ToolResult{
 			Verdict: verdict,
 			Summary: summary,
-			Extra: map[string]any{
-				"runtime":      string(meithealv1alpha1.ExecutorRuntimeOpenCodeServe),
-				"outputTokens": st.outputTokens,
-			},
+			Extra:   extra,
 		},
 	}
 }
@@ -461,30 +534,7 @@ func (d *OpenCodeDriver) handleEvent(
 		return false, "", "", d.handleFormCreated(ctx, baseURL, task, st, ev.Properties, log)
 
 	case "message.part.updated":
-		var part struct {
-			Part struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-				Tool string `json:"tool"`
-			} `json:"part"`
-			Delta string `json:"delta"`
-		}
-		if json.Unmarshal(ev.Properties, &part) == nil {
-			switch part.Part.Type {
-			case "text":
-				if part.Delta != "" {
-					st.finalText.WriteString(part.Delta)
-				} else if part.Part.Text != "" {
-					st.finalText.Reset()
-					st.finalText.WriteString(part.Part.Text)
-				}
-			case "tool":
-				if part.Part.Tool != "" {
-					st.lastTool = part.Part.Tool
-				}
-			}
-		}
-		d.maybePatchLiveProgress(ctx, task, st, nil, false)
+		d.handlePartUpdated(ctx, task, st, ev.Properties)
 		return false, "", "", nil
 
 	case "message.updated":
@@ -499,13 +549,15 @@ func (d *OpenCodeDriver) handleEvent(
 		if json.Unmarshal(ev.Properties, &msg) == nil && msg.Info.Role == "assistant" {
 			st.turns++
 			st.outputTokens += msg.Info.Tokens.Output
+			if d.OnProgress != nil {
+				d.OnProgress(int(st.turns), oai.Progress{Tokens: int(st.outputTokens)})
+			}
 			d.maybePatchLiveProgress(ctx, task, st, nil, false)
 		}
 		return false, "", "", nil
 
 	case "session.idle":
-		d.maybePatchLiveProgress(ctx, task, st, nil, true)
-		return true, "GO", strings.TrimSpace(st.finalText.String()), nil
+		return d.handleSessionIdle(ctx, baseURL, task, st, log)
 
 	case "session.error":
 		var se struct {
@@ -519,6 +571,169 @@ func (d *OpenCodeDriver) handleEvent(
 		return true, "INCOMPLETE", msg, nil
 	}
 	return false, "", "", nil
+}
+
+func (d *OpenCodeDriver) handlePartUpdated(
+	ctx context.Context,
+	task *meithealv1alpha1.AgenticTask,
+	st *openCodeRunState,
+	raw json.RawMessage,
+) {
+	var part struct {
+		Part struct {
+			ID     string `json:"id"`
+			CallID string `json:"callID"`
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			Tool   string `json:"tool"`
+			State  struct {
+				Status string          `json:"status"`
+				Input  json.RawMessage `json:"input"`
+				Output string          `json:"output"`
+				Error  string          `json:"error"`
+			} `json:"state"`
+		} `json:"part"`
+		Delta string `json:"delta"`
+	}
+	if json.Unmarshal(raw, &part) == nil {
+		switch part.Part.Type {
+		case "text":
+			if part.Delta != "" {
+				st.finalText.WriteString(part.Delta)
+			} else if part.Part.Text != "" {
+				st.finalText.Reset()
+				st.finalText.WriteString(part.Part.Text)
+			}
+		case "reasoning":
+			if part.Delta != "" {
+				st.reasoningBuf.WriteString(part.Delta)
+			} else if part.Part.Text != "" {
+				st.reasoningBuf.Reset()
+				st.reasoningBuf.WriteString(part.Part.Text)
+			}
+		case "tool":
+			if part.Part.Tool != "" {
+				st.lastTool = part.Part.Tool
+			}
+			d.recordCompletedOpenCodeTool(st, part.Part.ID, part.Part.CallID, part.Part.Tool,
+				part.Part.State.Status, part.Part.State.Input, part.Part.State.Output, part.Part.State.Error)
+		}
+	}
+	if d.OnProgress != nil {
+		d.OnProgress(int(st.turns), oai.Progress{Tokens: int(st.outputTokens)})
+	}
+	d.maybePatchLiveProgress(ctx, task, st, nil, false)
+}
+
+func (d *OpenCodeDriver) recordCompletedOpenCodeTool(
+	st *openCodeRunState,
+	partID, callID, toolName, status string,
+	input json.RawMessage,
+	output, errText string,
+) {
+	callKey := callID
+	if callKey == "" {
+		callKey = partID
+	}
+	stLower := strings.ToLower(strings.TrimSpace(status))
+	if callKey == "" || (stLower != "completed" && stLower != "error") {
+		return
+	}
+	if st.emittedToolCalls == nil {
+		st.emittedToolCalls = map[string]bool{}
+	}
+	if st.emittedToolCalls[callKey] {
+		return
+	}
+	st.emittedToolCalls[callKey] = true
+	args := string(input)
+	if args == "" {
+		args = "{}"
+	}
+	toolOut := output
+	if errText != "" {
+		if toolOut != "" {
+			toolOut += "\n"
+		}
+		toolOut += errText
+	}
+	turnMsgs := []oai.Message{
+		{
+			Role:    "assistant",
+			Content: strings.TrimSpace(st.reasoningBuf.String()),
+			ToolCalls: []oai.ToolCall{{
+				ID:   callKey,
+				Type: "function",
+				Function: oai.ToolCallFunction{
+					Name:      toolName,
+					Arguments: args,
+				},
+			}},
+		},
+		{
+			Role:       "tool",
+			Name:       toolName,
+			ToolCallID: callKey,
+			Content:    toolOut,
+		},
+	}
+	st.reasoningBuf.Reset()
+	st.transcript = append(st.transcript, turnMsgs...)
+	if d.OnTurn != nil {
+		turnNum := int(st.turns)
+		if turnNum == 0 {
+			turnNum = 1
+		}
+		d.OnTurn(turnNum, turnMsgs)
+	}
+}
+
+func (d *OpenCodeDriver) handleSessionIdle(
+	ctx context.Context,
+	baseURL string,
+	task *meithealv1alpha1.AgenticTask,
+	st *openCodeRunState,
+	log logr.Logger,
+) (done bool, verdict, summary string, err error) {
+	summary = strings.TrimSpace(st.finalText.String())
+	if d.VerifyTerminal != nil {
+		pass, feedback, verr := d.VerifyTerminal(ctx, &ToolResult{Verdict: "GO", Summary: summary}, st.transcript)
+		if verr == nil && !pass {
+			st.verifyAttempts++
+			st.gateOutput = feedback
+			maxRetries := d.MaxVerifyRetries
+			if maxRetries <= 0 {
+				maxRetries = coderGateMaxRetries
+			}
+			if st.verifyAttempts <= maxRetries {
+				log.Info("opencode universal gate failed; sending feedback back to session",
+					"attempt", st.verifyAttempts, "maxRetries", maxRetries)
+				st.finalText.Reset()
+				feedbackMsg := oai.Message{Role: "user", Content: feedback}
+				st.transcript = append(st.transcript, feedbackMsg)
+				if d.OnTurn != nil {
+					d.OnTurn(int(st.turns)+1, []oai.Message{feedbackMsg})
+				}
+				msgURL := baseURL + "/api/session/" + st.sessionID + "/message"
+				if perr := d.postJSON(ctx, msgURL, map[string]any{
+					"parts": []map[string]any{{"type": "text", "text": feedback}},
+				}); perr != nil {
+					return false, "", "", fmt.Errorf("send gate feedback to opencode: %w", perr)
+				}
+				return false, "", "", nil
+			}
+			st.gateFailed = true
+			d.maybePatchLiveProgress(ctx, task, st, nil, true)
+			return true, "INCOMPLETE",
+				fmt.Sprintf("verification gate did not pass after %d fix attempt(s); not landing a failing GO",
+					maxRetries), nil
+		}
+	}
+	if summary != "" && d.OnTurn != nil {
+		d.OnTurn(int(st.turns)+1, []oai.Message{{Role: "assistant", Content: summary}})
+	}
+	d.maybePatchLiveProgress(ctx, task, st, nil, true)
+	return true, "GO", summary, nil
 }
 
 type openCodePermissionReq struct {

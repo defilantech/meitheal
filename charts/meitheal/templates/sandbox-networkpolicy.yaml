@@ -33,8 +33,11 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: {{ . }}
       ports:
+        {{- $ports := $.Values.sandbox.networkPolicy.inferencePorts | default (list 8080 8000 11434) }}
+        {{- range $ports }}
         - protocol: TCP
-          port: 8080
+          port: {{ . }}
+        {{- end }}
     {{- end }}
     {{- with .Values.sandbox.networkPolicy.apiServerCIDRs }}
     # Kubernetes API server for run-task CR reads and transcript ConfigMap writes.

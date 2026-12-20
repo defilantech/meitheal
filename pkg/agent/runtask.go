@@ -166,6 +166,13 @@ type RunTaskConfig struct {
 	// real network host.
 	UpstreamURLForRepo func(repoSlug string) string
 
+	// Stream optionally receives live turn and progress events during
+	// in-pod Job execution so meitheal-board can stream directly from the Job.
+	Stream *TurnStream
+
+	// OpenCodeBin optionally overrides the opencode binary path inside the pod.
+	OpenCodeBin string
+
 	// Stdout is where the result JSON + sentinel line are written.
 	// Defaults to os.Stdout when nil so the Job's Pod log carries them.
 	Stdout io.Writer
@@ -230,6 +237,8 @@ func RunTask(ctx context.Context, cfg RunTaskConfig) (RunTaskResult, error) {
 	}
 
 	exec := &NativeAgentLoopExecutor{
+		Stream:                       cfg.Stream,
+		OpenCodeBin:                  cfg.OpenCodeBin,
 		Client:                       cfg.Client,
 		WorkspaceRoot:                cfg.WorkspaceDir,
 		GitRemoteURL:                 cfg.GitRemoteURL,

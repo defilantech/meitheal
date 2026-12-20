@@ -21,4 +21,26 @@ spec:
       ports:
         - protocol: TCP
           port: {{ default 8082 .Values.board.turnStream.port }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "meitheal.fullname" . }}-coder-turnstream
+  namespace: {{ include "meitheal.namespace" . }}
+  labels:
+    {{- include "meitheal.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: meitheal-coder
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "meitheal.board.labels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ default 8082 .Values.board.turnStream.port }}
 {{- end }}

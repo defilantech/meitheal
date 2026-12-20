@@ -214,11 +214,10 @@ func TestBuildDeterministicArgs(t *testing.T) {
 		if ref["namespace"] != "default" || ref["name"] != "gate-510" {
 			t.Errorf("taskRef: want default/gate-510 got %v/%v", ref["namespace"], ref["name"])
 		}
-		// Bite check defaults on for the verify gate (#787/#799): the gate
-		// must reject self-confirming tests without anyone remembering to
-		// opt in. A gate you have to enable is a gate that is usually off.
-		if got["biteCheck"] != true {
-			t.Errorf("biteCheck: want true (default-on for verify gate) got %v", got["biteCheck"])
+		// Universal default (no legacyForemanChecks) keeps biteCheck off so
+		// language-agnostic repos do not run Go-specific mutation reverts.
+		if got["biteCheck"] != false {
+			t.Errorf("biteCheck: want false (universal default) got %v", got["biteCheck"])
 		}
 	})
 
@@ -233,17 +232,34 @@ func TestBuildDeterministicArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("nil GateProfile resolves to golang image", func(t *testing.T) {
+	t.Run("nil GateProfile defaults to universal generic mode", func(t *testing.T) {
 		raw := buildDeterministicArgs(task, "meitheal/issue-510", "", upstreamURLForRepo(task.Spec.Payload.Repo))
 		var got map[string]any
 		if err := json.Unmarshal(raw, &got); err != nil {
 			t.Fatalf("decode args: %v", err)
 		}
+		if got["generic"] != true {
+			t.Errorf("nil GateProfile must use universal generic mode; got %v", got["generic"])
+		}
+	})
+
+	t.Run("legacyForemanChecks opts into golang image and biteCheck", func(t *testing.T) {
+		legacyTrue := true
+		legacyTask := task.DeepCopy()
+		legacyTask.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
+		raw := buildDeterministicArgs(legacyTask, "meitheal/issue-510", "", upstreamURLForRepo(legacyTask.Spec.Payload.Repo))
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("decode args: %v", err)
+		}
 		if got["image"] != "golang:1.26" {
-			t.Errorf("image: want golang:1.26 (nil GateProfile default) got %v", got["image"])
+			t.Errorf("image: want golang:1.26 (legacyForemanChecks) got %v", got["image"])
+		}
+		if got["biteCheck"] != true {
+			t.Errorf("biteCheck: want true (legacyForemanChecks) got %v", got["biteCheck"])
 		}
 		if _, ok := got["generic"]; ok {
-			t.Errorf("nil GateProfile must keep the Go gate path (no generic key); got %v", got["generic"])
+			t.Errorf("legacyForemanChecks must keep the Go gate path (no generic key); got %v", got["generic"])
 		}
 	})
 
@@ -3337,11 +3353,11 @@ func TestMakeCoderGateVerifier_GenericGate_ClaimEvidenceMergedIntoFeedback(t *te
 				return unsourcedBenchmarkPatch, nil
 			}
 		}
-		// Every `sh -c <format/lint/build/test command>` call from
-		// RunGenericGate, plus `git add`/`git show`, succeeds silently.
 		return "", nil
 	}
 
+	// Universal language-agnostic profiles (v0.2+) do NOT enforce the Foreman
+	// #1075 claim-evidence ledger unless LegacyForemanChecks is opted in.
 	profile := &meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguagePython}
 	verifier := makeCoderGateVerifier("/ws", "", fakeEvidenceBaseSHA, logr.Discard(), profile, nil)
 
@@ -3350,18 +3366,8 @@ func TestMakeCoderGateVerifier_GenericGate_ClaimEvidenceMergedIntoFeedback(t *te
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if accept {
-		t.Fatalf("expected the merged generic gate to reject a GO with an unsourced claim; feedback:\n%s", feedback)
-	}
-	if strings.Count(feedback, "The verification gate failed") != 1 {
-		t.Errorf("want the gate-failed header exactly once (synthesized since RunGenericGate itself "+
-			"passed clean); got:\n%s", feedback)
-	}
-	if !strings.Contains(feedback, "## claim-evidence") {
-		t.Errorf("feedback should carry the claim-evidence section header; got:\n%s", feedback)
-	}
-	if !strings.Contains(feedback, "[claim-evidence]") {
-		t.Errorf("feedback should carry the claim-evidence marker; got:\n%s", feedback)
+	if !accept {
+		t.Fatalf("expected universal Python gate to skip legacy Foreman claim-evidence check; got feedback:\n%s", feedback)
 	}
 }
 

@@ -57,8 +57,19 @@ type CoderJobRequest struct {
 	AttemptKey    string
 
 	// Image is the per-task container image from
-	// Agent.spec.execution.image. Empty lets the submitter default it.
+	// Agent.spec.execution.image or task.spec.workspace.image. Empty lets the
+	// submitter default it.
 	Image string
+
+	// RunnerImage is the image holding the meitheal-agent (and optional
+	// opencode) binary when Image is a repository-owned dev container image
+	// that does not bundle Meitheal's binaries. When set and different from
+	// Image, run_coder_job injects the binaries via an initContainer.
+	RunnerImage string
+
+	// Workspace carries optional repository-owned environment settings
+	// (dev image, pull secrets, persistent dependency cache PVC, extra env).
+	Workspace *meithealv1alpha1.WorkspaceSpec
 
 	// ServiceAccountName runs the Job pod under a least-privilege SA.
 	ServiceAccountName string
@@ -207,6 +218,15 @@ func (e *NativeAgentLoopExecutor) executeCoderJob(
 		req.ServiceAccountName = agent.Spec.Execution.ServiceAccountName
 		req.ActiveDeadlineSeconds = agent.Spec.Execution.ActiveDeadlineSeconds
 		req.Resources = agent.Spec.Execution.Resources
+	}
+	if task.Spec.Workspace != nil {
+		req.Workspace = task.Spec.Workspace.DeepCopy()
+		if task.Spec.Workspace.Image != "" {
+			if req.Image != "" && req.Image != task.Spec.Workspace.Image {
+				req.RunnerImage = req.Image
+			}
+			req.Image = task.Spec.Workspace.Image
+		}
 	}
 
 	cjr, err := e.CoderJobSubmitter.Submit(ctx, req)

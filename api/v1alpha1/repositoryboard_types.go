@@ -131,6 +131,32 @@ type RepositoryBoardDefaults struct {
 	// +kubebuilder:validation:Maximum=16
 	// +optional
 	MaxConcurrentWorkloads *int32 `json:"maxConcurrentWorkloads,omitempty"`
+
+	// Runtime optionally overrides the Agent runner ("native" or "opencode-serve")
+	// for Workloads dispatched from this board.
+	// +optional
+	Runtime ExecutorRuntime `json:"runtime,omitempty"`
+
+	// WaitForCI, when true, opens a Draft PR on coder/review completion,
+	// watches the repository's real GitHub Actions / commit status checks,
+	// automatically dispatches coder fix rounds with failing CI logs on
+	// failures, and marks the PR Ready for Review once CI is green.
+	// +optional
+	WaitForCI *bool `json:"waitForCI,omitempty"`
+
+	// MaxCIIterations bounds automatic CI-fix coder rounds when WaitForCI is
+	// enabled. Defaults to 2 when unset.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	MaxCIIterations *int32 `json:"maxCIIterations,omitempty"`
+
+	// CIRegistrationGraceSeconds sets how long to wait after a push before
+	// treating zero observed CI check-runs as "no CI configured". Defaults to 45.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=600
+	// +optional
+	CIRegistrationGraceSeconds *int32 `json:"ciRegistrationGraceSeconds,omitempty"`
 }
 
 // RepositoryBoardSync configures ETag-cached GitHub issue and pull request
@@ -193,6 +219,12 @@ type RepositoryBoardSpec struct {
 	// propagated onto Workloads dispatched from this board.
 	// +optional
 	GateProfile *GateProfile `json:"gateProfile,omitempty"`
+
+	// Workspace configures the repository-owned dev container image, persistent
+	// dependency cache PVC, and optional setup command propagated onto Workloads
+	// and coder Jobs dispatched from this board.
+	// +optional
+	Workspace *WorkspaceSpec `json:"workspace,omitempty"`
 
 	// ScanGate sets the optional container-image scan gate propagated onto
 	// Workloads dispatched from this board.

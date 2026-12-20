@@ -203,7 +203,9 @@ func rail1769Execute(
 		bodies = []string{rail1769Context7QueryBody, submitGoBody}
 	}
 	oaiSrv := scriptedOAI(t, bodies)
+	legacyTrue := true
 	agent, task := taskAndAgent("rail-1769")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(agent, task).Build()
 	reg := &rail1769Registry{file: "legacy.go", postBody: postBody, context7Doc: context7Doc}
 	e := &meithealagent.NativeAgentLoopExecutor{

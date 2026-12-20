@@ -534,6 +534,7 @@ func main() {
 		seams := mustForgeSeams(forgeName, forgeAPIBaseURL, gitRemoteURL)
 		executor = &meithealagent.NativeAgentLoopExecutor{
 			Stream:                       turnStream,
+			OpenCodeBin:                  opencodeBin,
 			Client:                       kc,
 			WorkspaceRoot:                workspaceDir,
 			GitRemoteURL:                 gitRemoteURL,
@@ -563,18 +564,17 @@ func main() {
 					Namespace:               meithealNamespace,
 					GitCredentialsSecret:    coderGitSecret,
 					GitCredentialsSecretKey: coderGitSecretKey,
-					// Propagate the watcher's git remote + commit identity
-					// into the coder Job's run-task invocation so the in-pod
-					// clone + push can authenticate and commit; without these
-					// run-task fails with GitRemoteNotConfigured (#620).
-					GitRemoteURL:         gitRemoteURL,
-					Forge:                forgeName,
-					ForgeAPIBaseURL:      forgeAPIBaseURL,
-					CommitAuthorName:     commitAuthorName,
-					CommitAuthorEmail:    commitAuthorEmail,
-					CommitCommitterName:  committerName(commitCommitterName, commitAuthorName),
-					CommitCommitterEmail: committerEmail(commitCommitterEmail, commitAuthorEmail),
-					LogTailFn:            makePodLogTailFn(kcs),
+					CachePVCName:            gateCachePVC,
+					ImagePullSecrets:        gatePolicy.imagePullSecrets,
+					TurnStreamBindAddress:   turnStreamAddr,
+					GitRemoteURL:            gitRemoteURL,
+					Forge:                   forgeName,
+					ForgeAPIBaseURL:         forgeAPIBaseURL,
+					CommitAuthorName:        commitAuthorName,
+					CommitAuthorEmail:       commitAuthorEmail,
+					CommitCommitterName:     committerName(commitCommitterName, commitAuthorName),
+					CommitCommitterEmail:    committerEmail(commitCommitterEmail, commitAuthorEmail),
+					LogTailFn:               makePodLogTailFn(kcs),
 				},
 			},
 			// EnvtestJobRunner verifies envtest-backed packages post-push in a
@@ -688,6 +688,9 @@ func runTaskCommand(args []string) {
 		gateAllowedHostPaths       string
 		gateAllowedPriorityClasses string
 		gateImagePullSecrets       string
+		opencodeBin                string
+		turnStreamAddr             string
+		turnStreamTokenFile        string
 		keepWorkspace              bool
 	)
 	fs.StringVar(&taskName, "task", "",
@@ -730,6 +733,12 @@ func runTaskCommand(args []string) {
 	fs.StringVar(&gateAllowedPriorityClasses, "gate-allowed-priority-classes", "",
 		"Comma-separated priority classes a GateProfile placement may request. Empty allows none.")
 	fs.StringVar(&gateImagePullSecrets, "gate-image-pull-secrets", "", gateImagePullSecretsUsage)
+	fs.StringVar(&opencodeBin, "opencode-bin", "",
+		"Path to the opencode binary for opencode-serve runtime (defaults to opencode on PATH).")
+	fs.StringVar(&turnStreamAddr, "turn-stream-bind-address", "",
+		"Optional live TurnStream HTTP bind address inside the coder Job (e.g. 0.0.0.0:8082).")
+	fs.StringVar(&turnStreamTokenFile, "turn-stream-token-file", "",
+		"Optional file holding the TurnStream bearer token (overrides MEITHEAL_TURN_STREAM_TOKEN).")
 	fs.BoolVar(&keepWorkspace, "keep-workspace", false,
 		"Preserve the per-task clone workspace after the run.")
 
@@ -766,6 +775,26 @@ func runTaskCommand(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	var jobTurnStream *meithealagent.TurnStream
+	if turnStreamAddr != "" && turnStreamAddr != "0" {
+		tok, terr := resolveTurnStreamToken(turnStreamAddr, turnStreamTokenFile)
+		if terr != nil {
+			setupLog.Error(terr, "invalid run-task turn stream configuration; continuing without stream")
+		} else {
+			jobTurnStream = meithealagent.NewTurnStream(256)
+			tsSrv := &meithealagent.TurnStreamServer{
+				Addr:      turnStreamAddr,
+				Stream:    jobTurnStream,
+				AuthToken: tok,
+			}
+			go func() {
+				if serr := tsSrv.Start(ctx); serr != nil {
+					setupLog.Error(serr, "run-task turn stream server stopped")
+				}
+			}()
+		}
+	}
+
 	seams := mustForgeSeams(forgeName, forgeAPIBaseURL, gitRemoteURL)
 	res, err := meithealagent.RunTask(ctx, meithealagent.RunTaskConfig{
 		AttemptKey:                   attemptKey,
@@ -781,6 +810,8 @@ func runTaskCommand(args []string) {
 			Email: committerEmail(commitCommitterEmail, commitAuthorEmail),
 		},
 		KeepWorkspace: keepWorkspace,
+		Stream:        jobTurnStream,
+		OpenCodeBin:   opencodeBin,
 		RegistryFactory: makeRegistryFactory(kc, kcs, meithealNamespace, gateCachePVC, seams,
 			gatePolicy),
 		CodeHost:     seams.codeHost,

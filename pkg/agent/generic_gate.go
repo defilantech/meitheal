@@ -26,15 +26,19 @@ import (
 	meithealv1alpha1 "github.com/defilantech/meitheal/api/v1alpha1"
 )
 
-// usesGenericGate reports whether a task's GateProfile should run the
-// language-agnostic generic gate (RunGenericGate) instead of the
-// specialized Go gate (RunCoderGate). A nil profile, an empty language, or
-// an explicit "go" language all use the Go path, so existing Go tasks are
-// unaffected and the Go gate stays byte-identical.
+// usesLegacyForemanGate reports whether a task's GateProfile explicitly opts
+// into the legacy Foreman Go/LLMKube rail suite (RunCoderGate, rbac/importgraph/
+// mutation/claim/grounding rails, and LLMKube DefaultGateChecks).
+func usesLegacyForemanGate(profile *meithealv1alpha1.GateProfile) bool {
+	return profile.UsesLegacyForemanChecks()
+}
+
+// usesGenericGate reports whether a task's GateProfile runs the universal
+// language-agnostic gate (RunGenericGate) instead of the opt-in legacy Foreman
+// Go gate. In v0.2+, all repositories use the universal gate by default unless
+// GateProfile.LegacyForemanChecks is explicitly set to true.
 func usesGenericGate(profile *meithealv1alpha1.GateProfile) bool {
-	return profile != nil &&
-		profile.Language != "" &&
-		profile.Language != meithealv1alpha1.GateLanguageGo
+	return !usesLegacyForemanGate(profile)
 }
 
 // genericGateDeferredCheck names the advisory emitted when a self-gate
@@ -105,6 +109,7 @@ func RunGenericGate(
 		name string
 		cmd  string
 	}{
+		{"check", gate.CheckCommand},
 		{"format", gate.Format},
 		{"lint", gate.Lint},
 		{"build", gate.Build},

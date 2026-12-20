@@ -19,16 +19,35 @@ import (
 )
 
 func TestUsesGenericGate(t *testing.T) {
+	legacyTrue := true
+	legacyFalse := false
 	cases := []struct {
 		name    string
 		profile *meithealv1alpha1.GateProfile
 		want    bool
 	}{
-		{"nil profile -> go path", nil, false},
-		{"empty language -> go path", &meithealv1alpha1.GateProfile{}, false},
-		{"explicit go -> go path", &meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguageGo}, false},
-		{"python -> generic", &meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguagePython}, true},
-		{"rust -> generic", &meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguageRust}, true},
+		{"nil profile -> universal default", nil, true},
+		{"empty language -> universal default", &meithealv1alpha1.GateProfile{}, true},
+		{
+			"explicit go without legacy flag -> universal",
+			&meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguageGo},
+			true,
+		},
+		{
+			"explicit legacyForemanChecks=false -> universal",
+			&meithealv1alpha1.GateProfile{
+				Language:            meithealv1alpha1.GateLanguageGo,
+				LegacyForemanChecks: &legacyFalse,
+			},
+			true,
+		},
+		{
+			"explicit legacyForemanChecks=true -> legacy Foreman Go path",
+			&meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue},
+			false,
+		},
+		{"python -> universal", &meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguagePython}, true},
+		{"rust -> universal", &meithealv1alpha1.GateProfile{Language: meithealv1alpha1.GateLanguageRust}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

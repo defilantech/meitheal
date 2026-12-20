@@ -189,19 +189,15 @@ type NativeAgentLoopExecutor struct {
 	ChangePolicy changepolicy.ChangePolicy
 
 	// CoderJobSubmitter, when non-nil, routes Job-mode Agents
-	// (spec.execution.mode == Job) to an ephemeral per-task Kubernetes Job
-	// instead of running the loop in this process (#620). It is the seam
-	// to pkg/agent/tools.RunCoderJob; the agent package cannot
-	// import tools directly (tools imports agent), so cmd/meitheal-agent
-	// wires a closure over RunCoderJob.Run here.
-	//
-	// RECURSION GUARD: the coder Job itself runs `meitheal-agent run-task`,
-	// which calls Execute with the SAME Agent (still mode==Job). RunTask
-	// builds its executor WITHOUT a CoderJobSubmitter, so useCoderJobPath
-	// returns false inside the Job and the loop runs in-process there. The
-	// Job IS the execution; only the watcher's executor (the one this
-	// field is set on) ever submits a Job. See executor_coderjob.go.
 	CoderJobSubmitter CoderJobSubmitter
+
+	// OpenCodeBin optionally overrides the opencode binary path used by
+	// OpenCodeDriver when Agent.spec.openCode.binaryPath is unset.
+	OpenCodeBin string
+
+	// Runners optionally supplies a custom AgentRunner registry. When nil,
+	// executeAgentLoop defaults to the built-in native + opencode-serve runners.
+	Runners *RunnerRegistry
 
 	// EnvtestJobRunner, when non-nil, verifies envtest-backed packages in a
 	// clean-room Job (`make test`) on the pushed branch after a coder GO
@@ -864,15 +860,12 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	} else {
 		fetchIssueBodyIfNeeded(ctx, e.workItems(tok), task, log)
 	}
-	// Staleness pre-flight (#1550): before the coder starts, cheaply check
-	// whether the tree already addresses this issue. The pure check takes
-	// git-log and grep output as strings (see staleness_check.go); here we
-	// run those two commands once in the task workspace against the base
-	// branch the executor just cut, and prepend the returned note to the
-	// prompt so the coder reads the citing code before editing. Runs before
-	// buildUserPrompt so the note is in the coder's first turn. Best-effort:
-	// a git/grep error logs and skips, never blocking the task.
-	applyStalenessCheckForTask(ctx, log, task, workspace)
+	if err := runWorkspaceSetupHook(ctx, task.Spec.Workspace, workspace, log); err != nil {
+		return e.failResult(start, meithealv1alpha1.FailureInfrastructureError, err.Error()), nil
+	}
+	if usesLegacyForemanGate(task.Spec.GateProfile) {
+		applyStalenessCheckForTask(ctx, log, task, workspace)
+	}
 	userPrompt := buildUserPrompt(task)
 	// #1839: when setupTaskBranch left the workspace mid-rebase for the coder
 	// to resolve, lead with the conflict so it is the first thing the model
@@ -953,10 +946,13 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	if agent.Spec.Role == meithealv1alpha1.AgentRoleCoder {
 		cfg.MaxVerifyRetries = coderGateMaxRetries
 		evidenceBaseSHA = e.resolveEvidenceBaseSHA(ctx, task, workspace, log)
-		cfg.VerifyTerminal = wrapOwnedFilesGate(
-			makeCoderGateVerifier(
-				workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
-			workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, execCommandRunner,
+		cfg.VerifyTerminal = wrapUniversalHygieneGate(
+			wrapOwnedFilesGateWithProfile(
+				makeCoderGateVerifier(
+					workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
+				workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, task.Spec.GateProfile, execCommandRunner,
+			),
+			workspace, evidenceBaseSHA, execCommandRunner,
 		)
 	}
 
@@ -1294,41 +1290,9 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 		}
 	}
 
-	// Loop settled on a GO. The grounding + no-functional-change advisories
-	// and the work-class policy run once against the final committed attempt.
-	//
-	// Coder grounding rail (v1, non-blocking): flag any external metric
-	// identifier the coder wrote that contradicts the context7 docs it
-	// retrieved this run. MUST run after repo.Commit: the rail reads the
-	// committed diff (base...HEAD); before the commit the coder's edits are
-	// uncommitted (the #982 self-commit recovery soft-resets them into the
-	// working tree), so a pre-commit base...HEAD is empty and the rail sees
-	// nothing. Records-and-logs onto loopRes.Terminal.Extra (which goResult
-	// serializes into status extra.modelExtra); never changes the verdict.
-	applyCoderGroundingRailForTask(ctx, log, task, workspace, evidenceBaseSHA, loopRes)
-
-	// No-functional-change advisory (non-blocking): flag a GO whose committed
-	// diff is docs/comments/tests only, so a "fix" that changes no production
-	// code (and whose prose may claim unimplemented behavior, #850/#1022) does
-	// not read as a clean functional GATE-PASS. Same after-commit requirement
-	// as the grounding rail; records-and-logs, never changes the verdict.
-	applyNoFunctionalChangeForTask(ctx, log, task, workspace, evidenceBaseSHA, loopRes)
-
-	// Deleted-reference rail (#1553, non-blocking): flag a GO whose committed
-	// diff removes code citing an issue/PR number (a "this exists because of
-	// #N" comment), so the removal of tracked work is stated, not silent.
-	// Same after-commit requirement as the two rails above. Each rail runs
-	// its own `git diff <anchor>...HEAD` (no result is reused), anchored to
-	// evidenceBaseSHA, the literal upstream base tip resolved before the
-	// loop (#1769): the workspace's local base ref belongs to the fork and
-	// lags upstream, so a stale anchor sweeps the whole intervening upstream
-	// delta into the scanned diff. Records-and-logs onto
-	// loopRes.Terminal.Extra; never changes the verdict.
-	applyDeletedReferenceRailForTask(ctx, task, workspace, evidenceBaseSHA, loopRes)
-
 	r := e.goResult(start, transcriptRef, loopRes, branch, sha)
 	attachGateAdvisories(r.Extra, gateAdvisories)
-	r = e.applyWorkClassPolicyForTask(ctx, log, task, agent, workspace, evidenceBaseSHA, loopRes, r)
+	r = e.applyLegacyPostCommitRails(ctx, log, task, agent, workspace, evidenceBaseSHA, loopRes, r)
 	// #1567: refresh the PR body after a fix cycle. The PR was opened by a
 	// reviewer GO; a later issue-fix that GOed its amendment pushed a new
 	// head but has no reviewer to re-author the description, so the body
@@ -1344,6 +1308,52 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	e.maybeRefreshPRBody(ctx, log, task, auth, branch, r,
 		workspace, baseBranch, amendedDiff, cloneURL)
 	return r, nil
+}
+
+func (e *NativeAgentLoopExecutor) applyLegacyPostCommitRails(
+	ctx context.Context,
+	log logr.Logger,
+	task *meithealv1alpha1.AgenticTask,
+	agent *meithealv1alpha1.Agent,
+	workspace, evidenceBaseSHA string,
+	loopRes *LoopResult,
+	r *Result,
+) *Result {
+	if !usesLegacyForemanGate(task.Spec.GateProfile) {
+		return r
+	}
+	applyCoderGroundingRailForTask(ctx, log, task, workspace, evidenceBaseSHA, loopRes)
+	applyNoFunctionalChangeForTask(ctx, log, task, workspace, evidenceBaseSHA, loopRes)
+	applyDeletedReferenceRailForTask(ctx, task, workspace, evidenceBaseSHA, loopRes)
+	if loopRes != nil && loopRes.Terminal != nil {
+		r.Extra["modelExtra"] = loopRes.Terminal.Extra
+	}
+	return e.applyWorkClassPolicyForTask(ctx, log, task, agent, workspace, evidenceBaseSHA, loopRes, r)
+}
+
+// runWorkspaceSetupHook runs WorkspaceSpec.SetupCommand once inside the cloned
+// workspace before the coding loop starts.
+func runWorkspaceSetupHook(
+	ctx context.Context,
+	ws *meithealv1alpha1.WorkspaceSpec,
+	workspace string,
+	log logr.Logger,
+) error {
+	if ws == nil || strings.TrimSpace(ws.SetupCommand) == "" {
+		return nil
+	}
+	setupCmd := strings.TrimSpace(ws.SetupCommand)
+	out, err := execCommandRunner(ctx, workspace, nil, "sh", "-c", setupCmd)
+	if err != nil {
+		snippet := out
+		if len(snippet) > 512 {
+			snippet = snippet[:512]
+		}
+		log.Error(err, "workspace setupCommand failed", "cmd", setupCmd, "output", snippet)
+		return fmt.Errorf("workspace setupCommand %q failed: %w", setupCmd, err)
+	}
+	log.Info("workspace setupCommand succeeded", "cmd", setupCmd)
+	return nil
 }
 
 // postPushGateDecision runs the post-push envtest and container-image scan
@@ -1929,28 +1939,24 @@ func makeCoderGateVerifier(
 		// resolved commands. The Go path below is left byte-identical: a nil,
 		// empty-language, or explicit-"go" profile takes it unchanged.
 		if usesGenericGate(profile) {
-			pass, feedback, advisories := RunGenericGate(ctx, workspace, profile.Resolve(), execCommandRunner)
+			resolved := profile.Resolve()
+			pass, feedback, advisories := RunGenericGate(ctx, workspace, resolved, execCommandRunner)
 			if acc != nil {
 				*acc = append(*acc, advisories...)
 			}
+			langLabel := "generic"
+			if profile != nil && profile.Language != "" {
+				langLabel = string(profile.Language)
+			}
 			for _, a := range advisories {
 				// A missing runtime in the coder image (#929) defers the check
-				// to the clean-room verify Job instead of failing the GO.
-				log.Info("coder gate (generic): check deferred; verify Job is the backstop",
-					"language", string(profile.Language), "check", a.Check, "detail", a.Detail)
-			}
-			// RunGenericGate does not know about claim-evidence (it is not one
-			// of the resolved gate commands); run it separately and merge its
-			// failure into the same pass/feedback result so non-Go repos get
-			// claim enforcement too (#1075).
-			claimFailed, claimOut := checkClaimEvidence(evidence, evidenceBaseSHA)(ctx, workspace, execCommandRunner)
-			if claimFailed {
-				pass = false
-				feedback = appendClaimEvidenceFailure(feedback, claimOut)
+				// to the clean-room verify Job or repository CI.
+				log.Info("coder gate (universal): check deferred; verify Job / CI is the backstop",
+					"language", langLabel, "check", a.Check, "detail", a.Detail)
 			}
 			if !pass {
-				log.Info("coder gate (generic): fast checks failed; returning feedback to the loop for a fix",
-					"language", string(profile.Language))
+				log.Info("coder gate (universal): repo check failed; returning feedback to the loop for a fix",
+					"language", langLabel)
 			}
 			return pass, feedback, nil
 		}
@@ -2182,47 +2188,33 @@ func buildDeterministicArgs(task *meithealv1alpha1.AgenticTask, branch, cloneURL
 	// preset (image golang:1.26, the make-target checks), so a Go task stays
 	// byte-identical to before this field existed.
 	resolved := task.Spec.GateProfile.Resolve()
+	image := resolved.Image
+	if image == "" && task.Spec.Workspace != nil && task.Spec.Workspace.Image != "" {
+		image = task.Spec.Workspace.Image
+	}
 	args := map[string]any{
-		"repo":     task.Spec.Payload.Repo,
-		"branch":   branch,
-		"cloneURL": cloneURL,
-		"issue":    task.Spec.Payload.Issue,
-		"prompt":   task.Spec.Payload.Prompt,
-		"taskRef":  map[string]string{"namespace": task.Namespace, "name": task.Name},
-		// Bite check is on by default for the verify gate: every final
-		// verification confirms the coder's new/changed tests fail against
-		// pre-change production, rejecting self-confirming tests (#787/#799).
-		// The gate Job skips it safely when no test or no production files
-		// changed, so default-on costs nothing when there is nothing to check.
-		"biteCheck": true,
-		// Per-hunk mutation coverage (advisory, never a block): for each added
-		// hunk in an envtest package it reverts only that hunk and requires a
-		// test to fail, catching a single uncovered wiring line that the
-		// all-or-nothing bite check can still ship (#1694). The gate Job skips
-		// it safely when no envtest files changed, so default-on costs nothing.
-		"hunkCheck": true,
-		// baseBranch is the ref the bite check diffs the coder branch against
-		// and reverts production to. The clone is shallow + single-branch, so
-		// the bite check fetches this ref explicitly. Defaults to main, and
-		// stays consistent with the base the coder branched from (#813).
-		"baseBranch": baseBranchOrDefault(task.Spec.Payload.BaseBranch),
-		// upstreamURL lets the gate's bite check fetch baseBranch from the
-		// canonical repo and revert to the true merge-base instead of the
-		// fork's possibly-stale ref tip (#1259). Empty (no repo slug) keeps
-		// the origin-fallback path.
+		"repo":        task.Spec.Payload.Repo,
+		"branch":      branch,
+		"cloneURL":    cloneURL,
+		"issue":       task.Spec.Payload.Issue,
+		"prompt":      task.Spec.Payload.Prompt,
+		"taskRef":     map[string]string{"namespace": task.Namespace, "name": task.Name},
+		"biteCheck":   usesLegacyForemanGate(task.Spec.GateProfile),
+		"hunkCheck":   usesLegacyForemanGate(task.Spec.GateProfile),
+		"baseBranch":  baseBranchOrDefault(task.Spec.Payload.BaseBranch),
 		"upstreamURL": upstreamURL,
-		// image is the container image the gate Job runs.
-		"image": resolved.Image,
+		"image":       image,
 	}
 
-	// Non-Go GateProfiles switch the verify gate off the Go path (make
-	// targets + bite check) and onto the resolved commands, run in order.
-	// The bite check is Go-specific and intentionally not run on the generic
-	// path in this slice. A nil or "go" profile leaves args without
-	// "generic"/"commands", so the Go gate is byte-identical.
+	// Universal GateProfiles (v0.2 default) run the repo's CheckCommand and
+	// resolved Commands in order instead of hardcoded LLMKube make targets.
 	if usesGenericGate(task.Spec.GateProfile) {
 		var cmds []string
-		for _, c := range []string{resolved.Format, resolved.Lint, resolved.Build, resolved.Test, resolved.CodegenCheck} {
+		candidates := []string{
+			resolved.CheckCommand, resolved.Format, resolved.Lint,
+			resolved.Build, resolved.Test, resolved.CodegenCheck,
+		}
+		for _, c := range candidates {
 			if strings.TrimSpace(c) != "" {
 				cmds = append(cmds, c)
 			}

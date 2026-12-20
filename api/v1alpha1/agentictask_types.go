@@ -543,6 +543,17 @@ type AgenticTaskSpec struct {
 	// AgenticTasks may set it directly.
 	// +optional
 	VerdictPolicy *VerdictPolicy `json:"verdictPolicy,omitempty"`
+
+	// Workspace configures the repository-owned dev container image, persistent
+	// dependency cache PVC, and optional setup command propagated from
+	// RepositoryBoard -> Workload -> AgenticTask.
+	// +optional
+	Workspace *WorkspaceSpec `json:"workspace,omitempty"`
+
+	// Runtime optionally overrides Agent.spec.runtime ("native" or
+	// "opencode-serve") for this task.
+	// +optional
+	Runtime ExecutorRuntime `json:"runtime,omitempty"`
 }
 
 // AgenticTaskPhase is the lifecycle state of a task.
@@ -711,6 +722,18 @@ type AgenticTaskStatus struct {
 	// CommitSHA is the head commit of Branch.
 	// +optional
 	CommitSHA string `json:"commitSHA,omitempty"`
+
+	// PullRequestURL records the GitHub PR URL opened during this task, if any.
+	// +optional
+	PullRequestURL string `json:"pullRequestURL,omitempty"`
+
+	// PullRequestNumber records the GitHub PR number opened during this task, if any.
+	// +optional
+	PullRequestNumber int32 `json:"pullRequestNumber,omitempty"`
+
+	// PullRequestNodeID records the GitHub GraphQL node ID of the opened PR.
+	// +optional
+	PullRequestNodeID string `json:"pullRequestNodeID,omitempty"`
 
 	// JobName is the name of the Kubernetes Job currently running this
 	// task, set at dispatch for Job-mode Agents so operators and

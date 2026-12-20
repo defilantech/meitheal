@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -81,6 +82,20 @@ type WorkloadReconciler struct {
 	// Wired from the --allow-cloud-providers flag on meitheal-operator
 	// (charts/meitheal value meitheal.allowCloudProviders).
 	AllowCloudProviders bool
+
+	// CIClient optionally overrides the GitHub CI + Draft-to-Ready client used
+	// during WorkloadPhaseVerifyingCI (defaults to githubpr.Client).
+	CIClient WorkloadCIClient
+
+	// GitHubClient caches GitHub App tokens resolved from RepositoryBoard
+	// secrets during VerifyingCI. Lazily initialized when nil.
+	GitHubClient *boardGitHubClient
+
+	// CIPollInterval overrides the VerifyingCI requeue cadence (defaults to 25s).
+	CIPollInterval time.Duration
+
+	// Now overrides wall-clock time for deterministic CI grace-window tests.
+	Now func() time.Time
 }
 
 // labelWorkload is the label the reconciler stamps on rendered AgenticTasks
@@ -153,6 +168,7 @@ const conditionTypeCrossStageContradiction = "CrossStageContradiction"
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agentictasks,verbs=create;get;list;watch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agentictasks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=agents,verbs=get;list;watch
+// +kubebuilder:rbac:groups=meitheal.dev,resources=repositoryboards,verbs=get;list;watch
 // +kubebuilder:rbac:groups=meitheal.dev,resources=decisions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=meitheal.dev,resources=decisions/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
@@ -527,6 +543,8 @@ func (r *WorkloadReconciler) renderAndCreate(ctx context.Context, w *meithealv1a
 				Priority:       step.Priority,
 				GateProfile:    effectiveGateProfile(step, w).DeepCopy(),
 				ScanGate:       effectiveScanGate(step, w).DeepCopy(),
+				Workspace:      w.Spec.Workspace.DeepCopy(),
+				Runtime:        w.Spec.Runtime,
 				MCPEnabled:     w.Spec.MCPEnabled,
 				VerdictPolicy:  w.Spec.VerdictPolicy,
 			},
@@ -672,6 +690,18 @@ func (r *WorkloadReconciler) rollup(
 	if prURL := extractPullRequestURL(children); prURL != "" {
 		w.Status.PullRequestURL = prURL
 	}
+	if headBranch, headSHA := latestPushedBranchAndSHA(children); headSHA != "" {
+		if headSHA != w.Status.HeadSHA {
+			// A new commit landed (initial coder or CI-fix round): reset CI
+			// watch state so VerifyingCI evaluates the new SHA cleanly.
+			w.Status.HeadSHA = headSHA
+			w.Status.HeadBranch = headBranch
+			w.Status.CIState = ""
+			w.Status.CIGraceStartedAt = nil
+		} else if w.Status.HeadBranch == "" {
+			w.Status.HeadBranch = headBranch
+		}
+	}
 	if pending, err := r.countPendingDecisions(ctx, w); err == nil {
 		w.Status.PendingDecisions = pending
 	}
@@ -679,6 +709,31 @@ func (r *WorkloadReconciler) rollup(
 	computeTerminalState(w, cls, now)
 	r.emitAlreadyResolvedCondition(w, cls, now)
 	r.emitCrossStageContradictionCondition(w, cls, now)
+
+	// v0.2 Real-CI Gate: when WaitForCI is enabled and all pipeline children
+	// succeeded with a pushed commit SHA, enter VerifyingCI instead of marking
+	// Completed immediately. Reconcile watches real GitHub Actions / statuses,
+	// feeds failing CI logs back to automatic coder fix rounds, and marks the
+	// Draft PR Ready for Review once CI is green.
+	if w.Status.Phase == meithealv1alpha1.WorkloadPhaseCompleted &&
+		shouldWatchCI(w) &&
+		w.Status.HeadSHA != "" &&
+		w.Status.HeadBranch != "" {
+		if w.Status.CIState == ciStateFailed {
+			// Budget already exhausted on this HeadSHA; stay terminal Failed.
+			return ctrl.Result{}, nil
+		}
+		if w.Status.CIState != ciStatePassed {
+			w.Status.Phase = meithealv1alpha1.WorkloadPhaseVerifyingCI
+			if w.Status.CIState == "" {
+				w.Status.CIState = ciStateWatching
+			}
+			if err := r.Status().Patch(ctx, w, patch); err != nil {
+				return ctrl.Result{}, fmt.Errorf("patch workload status entering VerifyingCI: %w", err)
+			}
+			return r.reconcileVerifyingCI(ctx, w, children)
+		}
+	}
 
 	if (w.Status.Phase == meithealv1alpha1.WorkloadPhaseCompleted ||
 		w.Status.Phase == meithealv1alpha1.WorkloadPhaseFailed) &&

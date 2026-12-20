@@ -25,35 +25,47 @@ import (
 )
 
 func TestGateProfileResolve(t *testing.T) {
+	legacyTrue := true
 	tests := []struct {
 		name    string
 		profile *GateProfile
 		want    ResolvedGate
 	}{
 		{
-			name:    "nil profile resolves to go preset",
+			name:    "nil profile resolves to language-agnostic generic preset",
 			profile: nil,
+			want:    ResolvedGate{},
+		},
+		{
+			name:    "empty language resolves to language-agnostic generic preset",
+			profile: &GateProfile{},
+			want:    ResolvedGate{},
+		},
+		{
+			name: "empty language with legacyForemanChecks resolves to go preset",
+			profile: &GateProfile{
+				LegacyForemanChecks: &legacyTrue,
+			},
 			want: ResolvedGate{
-				Image:            "golang:1.26",
-				SourceExtensions: []string{".go"},
-				Format:           "gofmt -l .",
-				Lint:             "golangci-lint run ./...",
-				Build:            "go build ./...",
-				Test:             "go test ./...",
-				CodegenCheck:     "make manifests && make chart-crds",
+				Image:               "golang:1.26",
+				SourceExtensions:    []string{".go"},
+				LegacyForemanChecks: true,
+				Format:              "gofmt -l .",
+				Lint:                "golangci-lint run ./...",
+				Build:               "go build ./...",
+				Test:                "go test ./...",
+				CodegenCheck:        "make manifests && make chart-crds",
 			},
 		},
 		{
-			name:    "empty language resolves to go preset",
-			profile: &GateProfile{},
+			name: "checkCommand and companionPaths pass through cleanly",
+			profile: &GateProfile{
+				CheckCommand:   "./scripts/check.sh",
+				CompanionPaths: []string{"Cargo.lock", "charts/"},
+			},
 			want: ResolvedGate{
-				Image:            "golang:1.26",
-				SourceExtensions: []string{".go"},
-				Format:           "gofmt -l .",
-				Lint:             "golangci-lint run ./...",
-				Build:            "go build ./...",
-				Test:             "go test ./...",
-				CodegenCheck:     "make manifests && make chart-crds",
+				CheckCommand:   "./scripts/check.sh",
+				CompanionPaths: []string{"Cargo.lock", "charts/"},
 			},
 		},
 		{
@@ -241,5 +253,17 @@ func TestResolveGateProfile_PlacementPassThrough(t *testing.T) {
 	}
 	if (*GateProfile)(nil).Resolve().Placement != nil {
 		t.Error("nil profile must resolve to nil placement")
+	}
+}
+
+func TestWorkspaceSpecEffectiveCacheMountPath(t *testing.T) {
+	if got := (*WorkspaceSpec)(nil).EffectiveCacheMountPath(); got != DefaultWorkspaceCacheMountPath {
+		t.Fatalf("nil workspace mount path = %q, want %q", got, DefaultWorkspaceCacheMountPath)
+	}
+	if got := (&WorkspaceSpec{}).EffectiveCacheMountPath(); got != DefaultWorkspaceCacheMountPath {
+		t.Fatalf("empty workspace mount path = %q, want %q", got, DefaultWorkspaceCacheMountPath)
+	}
+	if got := (&WorkspaceSpec{CacheMountPath: "/var/cache/repo"}).EffectiveCacheMountPath(); got != "/var/cache/repo" {
+		t.Fatalf("custom mount path = %q, want /var/cache/repo", got)
 	}
 }

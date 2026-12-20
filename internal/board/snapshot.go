@@ -663,7 +663,11 @@ func countByColumn(cards []KanbanCard) map[Column]int {
 func classifyWorkloadColumn(
 	wl *meithealv1alpha1.Workload, tasks []TaskSummary, pendingDecision string,
 ) Column {
-	if wl.Status.PullRequestURL != "" || wl.Status.Phase == meithealv1alpha1.WorkloadPhaseCompleted {
+	if wl.Status.Phase == meithealv1alpha1.WorkloadPhaseVerifyingCI {
+		return ColumnVerifyReview
+	}
+	if wl.Status.Phase == meithealv1alpha1.WorkloadPhaseCompleted ||
+		(wl.Status.PullRequestURL != "" && wl.Status.CIState != "Fixing" && wl.Status.CIState != "Watching") {
 		return ColumnPRReady
 	}
 	if wl.Status.Phase == meithealv1alpha1.WorkloadPhasePlanned {

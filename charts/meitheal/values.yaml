@@ -743,6 +743,11 @@ sandbox:
     # Namespaces where LLMKube ModelRouter / InferenceService endpoints run.
     inferenceNamespaces:
       - default
+    # TCP ports allowed for inference egress inside inferenceNamespaces.
+    inferencePorts:
+      - 8080
+      - 8000
+      - 11434
     # Kubernetes API server CIDRs (e.g. ["10.152.183.1/32", "192.168.1.21/32"]).
     apiServerCIDRs: []
     # Allow public HTTPS (GitHub, Go/Cargo registries) while blocking RFC1918
