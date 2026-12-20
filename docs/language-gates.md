@@ -1,15 +1,39 @@
-# Running Meitheal on non-Go projects
+# Language-agnostic execution and gates (v0.2+)
 
-Meitheal's verify gate is language-configurable. By default it runs the Go
-toolchain (gofmt, golangci-lint, go build, go test), because LLMKube is a Go
-project. Point an AgenticTask at a `gateProfile` and the same clean-room gate
-runs Python, Rust, Node, or any command set you give it. The coder loop, the
-reviewer, and the dispatch model are unchanged: only the gate commands and the
-container image swap.
+Starting in **v0.2.0**, Meitheal is language-agnostic by default. When
+`gateProfile` is omitted or leaves `language` unset, Meitheal resolves to the
+`generic` profile and enforces only universal git invariants (`ownedFiles`
+scope with optional `companionPaths`, secret/merge-conflict hygiene, any
+repo-defined `checkCommand`/`commands`, and execution budgets).
 
-This page covers the `gateProfile` field, the built-in language presets, the
-one real gotcha (toolchain availability inside the gate image), and a verified
-end-to-end example you can clone and run.
+Repositories that want the legacy Foreman Go/LLMKube static-analysis and
+grounding rail suite (`RunCoderGate`, `claim-evidence`, `workClassPolicy`, and
+the LLMKube `make` gate targets) can opt in explicitly:
+
+```yaml
+spec:
+  gateProfile:
+    legacyForemanChecks: true
+```
+
+For arbitrary-language repositories (Go, Rust, Python, TypeScript, Terraform),
+configure three optional v0.2 fields on your `RepositoryBoard` (propagated to
+every `Workload` and `AgenticTask`):
+
+- **`spec.workspace`**: bring your own dev container image (`image`,
+  `imagePullSecrets`), a persistent multi-language dependency cache PVC
+  (`cachePVCName`, `cacheMountPath`), extra `env`, and an optional
+  `setupCommand`. Meitheal injects `meitheal-agent` (and `opencode` if present)
+  into `/meitheal-bin` via an `initContainer`.
+- **`spec.defaults.runtime`**: select the inner coding harness per board
+  (`native` or `opencode-serve`), backed by LLMKube and live `TurnStream`.
+- **`spec.defaults.waitForCI`**: open a Draft PR on completion, poll the
+  repository's real GitHub Actions / commit status checks, automatically
+  dispatch coder fix rounds (`cifix-1..N`, bounded by `maxCIIterations`) with
+  the failing CI job logs, and mark the PR Ready for Review once CI is green.
+
+This page covers the `gateProfile` field, built-in language presets, toolchain
+availability inside dev/gate images, and a verified end-to-end example.
 
 ## The gate, briefly
 
