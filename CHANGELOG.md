@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/defilantech/meitheal/compare/v0.2.1...v0.2.2) (2026-12-20)
+
+
+### Features
+
+* **pr:** inject repo PR templates into coder prompts and enrich CI-watch PRs ([#93](https://github.com/defilantech/meitheal/issues/93)) ([c49dcf2](https://github.com/defilantech/meitheal/commit/c49dcf2bb6ef8f355ee6c8a8e73213c6c66157db))
+
 ## [0.2.1](https://github.com/defilantech/meitheal/compare/v0.2.0...v0.2.1) (2026-12-20)
 
 
