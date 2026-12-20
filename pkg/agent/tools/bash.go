@@ -80,8 +80,12 @@ const (
 // The function is defined as a single line so it composes cleanly with
 // any user command appended after a semicolon. Works under bash
 // (macOS), dash (Alpine, Debian), zsh, and busybox sh.
-const cdGuardPrefix = `cd() { case "$1" in /*) ` +
+const cdGuardPrefix = `cd() { case "$1" in ` +
+	`"$WORKSPACE_ROOT"|"$WORKSPACE_ROOT"/*) ` +
+	`case "$1" in */..|*/../*) ` +
 	`echo "bash: cd: $1: outside workspace (meitheal sandbox)" >&2; return 1;; ` +
+	`*) CDPATH= command cd "$@";; esac;; ` +
+	`/*) echo "bash: cd: $1: outside workspace (meitheal sandbox)" >&2; return 1;; ` +
 	`*) CDPATH= command cd "$@";; esac; }; `
 
 // BashTool runs a shell command in the workspace under "sh -c" with a

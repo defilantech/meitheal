@@ -193,10 +193,12 @@ func TestScopeThenIssueAskVerdictClaimed(t *testing.T) {
 	}}
 	e := reviewExecutor(t, bare, branch, reg, oaiSrv)
 
+	legacyTrue := true
 	res, err := execWithAgent(t, e, &meithealv1alpha1.AgenticTask{
 		ObjectMeta: metav1.ObjectMeta{Name: "review-demo", Namespace: "default", UID: types.UID("review-demo-uid")},
 		Spec: meithealv1alpha1.AgenticTaskSpec{
-			Kind: meithealv1alpha1.AgenticTaskKindReview,
+			Kind:        meithealv1alpha1.AgenticTaskKindReview,
+			GateProfile: &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue},
 			Payload: meithealv1alpha1.AgenticTaskPayload{
 				Repo:   "defilantech/LLMKube",
 				Issue:  1678,
@@ -252,10 +254,12 @@ func TestScopeRailAloneArchivesOriginalVerdict(t *testing.T) {
 	}}
 	e := reviewExecutor(t, bare, branch, reg, oaiSrv)
 
+	legacyTrue := true
 	res, err := execWithAgent(t, e, &meithealv1alpha1.AgenticTask{
 		ObjectMeta: metav1.ObjectMeta{Name: "review-demo", Namespace: "default", UID: types.UID("review-demo-uid")},
 		Spec: meithealv1alpha1.AgenticTaskSpec{
-			Kind: meithealv1alpha1.AgenticTaskKindReview,
+			Kind:        meithealv1alpha1.AgenticTaskKindReview,
+			GateProfile: &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue},
 			Payload: meithealv1alpha1.AgenticTaskPayload{
 				Repo:   "defilantech/LLMKube",
 				Issue:  1678,
@@ -277,5 +281,47 @@ func TestScopeRailAloneArchivesOriginalVerdict(t *testing.T) {
 	}
 	if got := me["verdictDemotedBy"].(string); got != "scope-overlap" {
 		t.Fatalf("verdictDemotedBy: want scope-overlap got %q", got)
+	}
+}
+
+// TestUniversalReviewerPreservesVerdictWithoutForemanRails verifies that on
+// universal (non-legacy) repos, Initiative stories with issue=0 and no
+// fetch_issue call keep the reviewer's GO verdict instead of being demoted by
+// Foreman's issueAsk rail.
+func TestUniversalReviewerPreservesVerdictWithoutForemanRails(t *testing.T) {
+	gitOrSkip(t)
+	root := t.TempDir()
+	bare := initBareWithSeed(t, root)
+	const branch = "meitheal/review-universal-story"
+	csPushNonEmptyBranch(t, root, bare, branch)
+	oaiSrv := scriptedOAI(t, []string{submitGoBody})
+
+	reg := &fakeRegistry{results: map[string]*meithealagent.ToolResult{
+		"submit_result": {
+			Terminal: true,
+			Verdict:  "GO",
+			Summary:  "APPROVE: implementation matches story intent.",
+			Extra:    map[string]any{"reviewOutcome": "APPROVE"},
+		},
+	}}
+	e := reviewExecutor(t, bare, branch, reg, oaiSrv)
+
+	res, err := execWithAgent(t, e, &meithealv1alpha1.AgenticTask{
+		ObjectMeta: metav1.ObjectMeta{Name: "review-demo", Namespace: "default", UID: types.UID("review-demo-uid")},
+		Spec: meithealv1alpha1.AgenticTaskSpec{
+			Kind: meithealv1alpha1.AgenticTaskKindReview,
+			Payload: meithealv1alpha1.AgenticTaskPayload{
+				Repo:   "defilantech/infercost",
+				Branch: branch,
+			},
+			AgentRef: &corev1.LocalObjectReference{Name: "reviewer-demo"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Verdict != meithealv1alpha1.AgenticTaskVerdictGo {
+		t.Fatalf("universal reviewer GO must stand without Foreman issueAsk demotion, got %s (extra=%+v)",
+			res.Verdict, res.Extra)
 	}
 }

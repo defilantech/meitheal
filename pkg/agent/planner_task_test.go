@@ -17,10 +17,12 @@ limitations under the License.
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 
 	meithealv1alpha1 "github.com/defilantech/meitheal/api/v1alpha1"
@@ -204,4 +206,62 @@ func TestFinalizePlanTaskResult(t *testing.T) {
 			t.Fatalf("expected 1 parsed slice from RawSummary, got %#v", res.Extra[planExtraKeySlicePlan])
 		}
 	})
+}
+
+func TestMakePlannerYAMLVerifier(t *testing.T) {
+	v := makePlannerYAMLVerifier(logr.Discard())
+
+	// Malformed inline text after block scalar `|` must fail in-loop with actionable feedback.
+	bad := &ToolResult{
+		Verdict: "GO",
+		Summary: "contract: | inline text after pipe\nslices:\n  - name: s1\n    files: [a.go]\n    task: do it\n",
+	}
+	pass, fb, err := v(context.Background(), bad, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pass {
+		t.Fatalf("expected malformed YAML to be rejected in-loop")
+	}
+	if !strings.Contains(fb, "block scalar") || !strings.Contains(fb, "parse planner YAML") {
+		t.Fatalf("expected actionable YAML feedback, got:\n%s", fb)
+	}
+
+	// Valid YAML passes immediately.
+	good := &ToolResult{
+		Verdict: "GO",
+		Summary: "contract: |\n  wire power headroom\nslices:\n  - name: s1\n" +
+			"    files:\n      - a.go\n    task: |\n      implement it\n",
+	}
+	pass, fb, err = v(context.Background(), good, nil)
+	if err != nil || !pass || fb != "" {
+		t.Fatalf("expected valid YAML to pass, got pass=%v fb=%q err=%v", pass, fb, err)
+	}
+}
+
+func TestProgressConfigDisablesEditFreeStreakForReadOnlyAgents(t *testing.T) {
+	for _, role := range []meithealv1alpha1.AgentRole{
+		meithealv1alpha1.AgentRolePlanner,
+		meithealv1alpha1.AgentRoleReviewer,
+		meithealv1alpha1.AgentRoleProductManager,
+		meithealv1alpha1.AgentRoleResearcher,
+		meithealv1alpha1.AgentRoleQA,
+	} {
+		ag := &meithealv1alpha1.Agent{Spec: meithealv1alpha1.AgentSpec{Role: role}}
+		cfg := progressConfigFromAgent(ag)
+		if cfg.EditFreeTurnsLimit != 0 {
+			t.Errorf("role %q must disable EditFreeTurnsLimit, got %d", role, cfg.EditFreeTurnsLimit)
+		}
+	}
+
+	// A coder agent with write_file keeps EditFreeTurnsLimit active.
+	coder := &meithealv1alpha1.Agent{
+		Spec: meithealv1alpha1.AgentSpec{
+			Role:  meithealv1alpha1.AgentRoleCoder,
+			Tools: []string{"read_file", "write_file", "bash", "submit_result"},
+		},
+	}
+	if cfg := progressConfigFromAgent(coder); cfg.EditFreeTurnsLimit == 0 {
+		t.Errorf("coder with write_file must retain non-zero EditFreeTurnsLimit")
+	}
 }

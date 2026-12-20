@@ -1358,7 +1358,12 @@
         state.activitySource = null;
       }
       const d = state.activityDone;
-      const ok = d.phase === "Succeeded" && d.verdict !== "NO-GO" && d.verdict !== "GATE-FAIL" && d.verdict !== "ERROR";
+      const ok = d.phase === "Succeeded" &&
+        d.verdict !== "NO-GO" &&
+        d.verdict !== "INCOMPLETE" &&
+        d.verdict !== "GATE-FAIL" &&
+        d.verdict !== "GATE-ERROR" &&
+        d.verdict !== "ERROR";
       setActivityModePill(
         (d.verdict || d.phase || "Done"),
         "init-phase-pill " + (ok ? "init-phase-done" : "init-phase-failed"),
@@ -1507,7 +1512,12 @@
 
     if (state.activityDone) {
       const d = state.activityDone;
-      const ok = d.phase === "Succeeded" && d.verdict !== "NO-GO" && d.verdict !== "GATE-FAIL" && d.verdict !== "ERROR";
+      const ok = d.phase === "Succeeded" &&
+        d.verdict !== "NO-GO" &&
+        d.verdict !== "INCOMPLETE" &&
+        d.verdict !== "GATE-FAIL" &&
+        d.verdict !== "GATE-ERROR" &&
+        d.verdict !== "ERROR";
       const doneCard = el(
         "div",
         { class: "activity-done-card " + (ok ? "activity-done-ok" : "activity-done-err") },

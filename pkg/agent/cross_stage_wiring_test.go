@@ -100,12 +100,14 @@ func TestCrossStageContradiction_WiredIntoRunLLMPath(t *testing.T) {
 		},
 	}
 	// Review task that ADOPTS the non-empty branch under review.
+	legacyTrue := true
 	task := &meithealv1alpha1.AgenticTask{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "review-cs", Namespace: "default", UID: types.UID("review-cs-uid"),
 		},
 		Spec: meithealv1alpha1.AgenticTaskSpec{
-			Kind: meithealv1alpha1.AgenticTaskKindReview,
+			Kind:        meithealv1alpha1.AgenticTaskKindReview,
+			GateProfile: &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue},
 			Payload: meithealv1alpha1.AgenticTaskPayload{
 				Repo:   "defilantech/LLMKube",
 				Issue:  1549,

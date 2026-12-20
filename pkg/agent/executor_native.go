@@ -937,24 +937,7 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	// gateAdvisories accumulates non-blocking findings from the gate that
 	// survive to the GO result's Extra map so the reviewer can act on them.
 	gateAdvisories := &[]advisory{}
-	// evidenceBaseSHA is resolved once here (coder-role Agents only) and
-	// reused below by the work-class policy footprint read
-	// (diffFootprint), after the loop completes, so the claim-evidence
-	// gate and the footprint policy always anchor to the identical
-	// commit (#1075 Task 5).
-	var evidenceBaseSHA string
-	if agent.Spec.Role == meithealv1alpha1.AgentRoleCoder {
-		cfg.MaxVerifyRetries = coderGateMaxRetries
-		evidenceBaseSHA = e.resolveEvidenceBaseSHA(ctx, task, workspace, log)
-		cfg.VerifyTerminal = wrapUniversalHygieneGate(
-			wrapOwnedFilesGateWithProfile(
-				makeCoderGateVerifier(
-					workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
-				workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, task.Spec.GateProfile, execCommandRunner,
-			),
-			workspace, evidenceBaseSHA, execCommandRunner,
-		)
-	}
+	evidenceBaseSHA := e.configureTerminalVerifier(ctx, task, agent, workspace, issueText, log, &cfg, gateAdvisories)
 
 	// Layer the model profile onto the resolved config (addendum + stuck-loop
 	// overrides + forcing-phase read restriction). No-op when modelProfile is nil.
@@ -1034,161 +1017,16 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 		var reviewerErrorReason meithealv1alpha1.AgenticTaskFailureReason
 		if agent.Spec.Role == meithealv1alpha1.AgentRoleReviewer &&
 			loopRes.Terminal != nil {
-			// Ground-truth filesTouched against the actual diff before
-			// findings are logged. Devstral, in particular, hallucinates
-			// this field on multi-file diffs (#582) even when its tool
-			// calls returned correct data; the server-side rewrite makes
-			// the model's claim a debugging artifact and the diff the
-			// authoritative answer.
-			// Resolve the branch's true base ONCE for every reviewer diff below:
-			// the upstream base tip it was cut from (#813), freshly fetched. The
-			// reviewer clones the fork, whose local `main` lags upstream, so
-			// diffing against local `main` sweeps in the whole intervening
-			// upstream delta and neuters every rail (#1005).
 			reviewBase = e.reviewerDiffBase(ctx, log, task, workspace)
 			reconcileReviewerFilesTouched(ctx, log, workspace, reviewBase, loopRes.Terminal.Extra)
-			// Ground-truth issueAsk against the fetch_issue tool result
-			// the model already had in its context. Devstral on the same
-			// post-#584 batch confabulated issueAsk on every multi-file
-			// diff -- the prompt-tightening to require verbatim quoting
-			// did not change the model behavior, and the confabulated
-			// ask then drove a *false NO-GO* on #526. Mirror of the
-			// #582/filesTouched fix: harness owns the authoritative
-			// field, model's claim is archived under issueAskClaimed.
-			reconcileReviewerIssueAsk(log, loopRes.Transcript, loopRes.Terminal.Extra)
-			// Ground-truth the branch diff ONCE for the two computable rails
-			// below (grounded-finding + scope-overlap).
 			var reviewDiffErr error
 			reviewDiff, reviewDiffErr = repo.DiffNameOnly(ctx, workspace, reviewBase)
-			// Empty-claim rail (#1552): an unsupported branch-emptiness /
-			// unreadability NO-GO (contradicted by a non-empty ground-truth
-			// diff, with no grounded finding) is remapped to ERROR so it
-			// routes to a human instead of burning review iterations. Runs
-			// BEFORE the grounded-finding demote rail, which would otherwise
-			// turn the ungrounded NO-GO into GO and defeat the remap.
-			verdict, reviewerErrorReason = runEmptyClaimRail(ctx, log, workspace,
-				reviewBase, reviewDiff, reviewDiffErr, loopRes.Terminal.Extra,
-				loopRes.Terminal.Summary, verdict)
-			// Grounded-finding rail: a NO-GO must be earned by >=1 blocking
-			// finding citing a line the diff changed; otherwise demote it to GO
-			// and archive the rejected findings. Mirror of scope-overlap, in the
-			// NO-GO->GO direction. Runs BEFORE the GO->NO-GO rails so an
-			// ungrounded rejection becomes GO and then scope-overlap / issueAsk
-			// still get their turn to re-flag it for a real, computed reason.
-			verdict = enforceReviewerGroundedFindings(log, loopRes.Terminal.Extra, verdict,
-				reviewerGroundedChangedLines(ctx, log, workspace, reviewBase, reviewDiff, reviewDiffErr))
-			// Verdict-from-findings rail: the mirror of the demote rail. A GO
-			// carrying a grounded blocking finding is a found-it-but-approved
-			// inconsistency; promote it to NO-GO so it routes to escalation
-			// instead of opening a PR. Runs after the demote rail and before
-			// scope-overlap, so the two grounding rails jointly make the
-			// verdict NO-GO iff a grounded blocking finding exists.
-			verdict = enforceReviewerVerdictFromFindings(log, loopRes.Terminal.Extra, verdict,
-				reviewerGroundedChangedLines(ctx, log, workspace, reviewBase, reviewDiff, reviewDiffErr))
-			// Computable scope-overlap check (#647): when the issue names
-			// concrete files and the diff touches none of them, demote a
-			// GO deterministically. Runs before issueAsk enforcement so
-			// the scope signal can rescue an honest paraphrase (#744).
-			var scopeDriftDetected bool
-			var scopeMatched []string
-			if reviewDiffErr == nil {
-				resolvedGate := task.Spec.GateProfile.Resolve()
-				// The content-based vouch (#1610) reads diff-ADDED test files
-				// from the workspace checkout. A failure to compute the added
-				// set or to read a file degrades the vouch to name-only — the
-				// rail must never demote on a read error, so this stays best-effort.
-				scopeAdded, _ := repo.DiffAdded(ctx, workspace, reviewBase)
-				scopeReadFile := func(relPath string) ([]byte, error) {
-					return os.ReadFile(filepath.Join(workspace, relPath))
-				}
-				// The modified-file vouch (#1616) checks a modified test file on
-				// the lines this branch ADDED to it, so a test that gained the
-				// import vouches while one that merely already had it does not.
-				// Like scopeAdded, a failure degrades the probe to absent — the
-				// rail never demotes on a read error, so this stays best-effort.
-				scopeReadAddedLines := func(relPath string) (string, error) {
-					return repo.DiffAddedLines(ctx, workspace, reviewBase, relPath)
-				}
-				verdict = enforceReviewerScopeOverlap(log, loopRes.Terminal.Extra,
-					extractFetchIssueBody(loopRes.Transcript), reviewDiff, verdict,
-					resolvedGate.SourceExtensions,
-					testLayoutFrom(resolvedGate.TestLayout),
-					scopeAdded, scopeReadFile, scopeReadAddedLines)
-				scopeDriftDetected, _ = loopRes.Terminal.Extra["scopeDriftDetected"].(bool)
-				scopeMatched, _ = loopRes.Terminal.Extra["scopeMatched"].([]string)
-			} else {
-				// A log line is not a record (#1605). Mark the skip in extra so a
-				// verdict produced without the scope check is distinguishable
-				// afterwards from one that earned it.
-				recordRailSkipped(loopRes.Terminal.Extra, railScopeOverlap, skipReasonNoDiff)
-				log.Info("reviewer scope: ground-truth diff unavailable; skipping scope check",
-					"err", reviewDiffErr.Error())
+			if usesLegacyForemanGate(task.Spec.GateProfile) {
+				verdict, reviewerErrorReason = e.applyLegacyReviewerRails(
+					ctx, log, task, workspace, reviewBase, reviewDiff, reviewDiffErr, loopRes, verdict,
+				)
 			}
-			// Out-of-diff rail (#41): a NO-GO whose every blocking finding
-			// cites a file the diff does not touch is marked untrusted (the
-			// verdict stands) so the controller re-runs the review instead of
-			// sending the coder after files it never changed. Runs after
-			// scope-overlap, whose scopeRefs exempt a finding naming a file the
-			// issue asks about, and before issueAsk, so verdictClaimed archives
-			// the reviewer's own NO-GO first.
-			verdict = enforceReviewerOutOfDiffFindings(log, loopRes.Terminal.Extra, verdict,
-				reviewDiff, reviewDiffErr)
-			// Enforce the verification result (#644): an unverifiable
-			// issueAsk demotes a GO to NO-GO so it routes to escalation
-			// instead of approving a branch on fabricated understanding.
-			// When scope-overlap vouches for the diff, keep GO even if
-			// the model paraphrased the issue ask (#744).
-			verdict = enforceReviewerIssueAsk(log, loopRes.Terminal.Extra, verdict,
-				scopeDriftDetected, scopeMatched)
-			// Unverified-summary rail (#1454): a GO whose own terminal
-			// summary says verification could not be performed demotes to
-			// NO-GO. Runs with the other demote rails and before the
-			// flag-only diff gate, so the diff gate reports on the verdict
-			// the demote rails produced.
-			verdict = enforceReviewerUnverifiedSummary(log, loopRes.Terminal.Extra,
-				loopRes.Terminal.Summary, verdict)
-			// Ungrounded-review rail (#1570): a GO whose transcript carries no
-			// evidence the reviewer ever obtained the branch diff is uncorrelated
-			// with the code it approves. This is a FLAG, not a block: it records
-			// the finding on the result's extra (surfacing in status.result) and
-			// logs it; the verdict stands as the model returned it. It runs after
-			// the demote rails (empty-claim, grounded-finding, verdict-from-
-			// findings, scope-overlap, issueAsk) so it reports on the verdict
-			// those rails produced, and it is the last reviewer rail before the
-			// findings summary so its log line is the last rail signal
-			// recorded. (The unverified-summary rail #1454 joins this list as
-			// the last demote rail.)
-			applyReviewerDiffGateForTask(log, loopRes, verdict)
-			// Review-execution rail (#1618): the rubric's Section K mandates
-			// running the diff's own new test (and an adversarial near-miss
-			// probe) whenever the diff touches `.go` files. A GO whose
-			// transcript never ran `go test` did not execute the change it
-			// approved, so record the rail as skipped and leave the verdict
-			// as the model returned it. This is a mark, not a demote rail: it
-			// runs after the diff gate, and demotion is a later flip once the
-			// fleet shows the runs fit the turn budget. It takes reviewDiffErr
-			// so a failed diff fetch is recorded as a skipped rail, like the
-			// scope rail above, instead of passing as a docs-only exemption.
-			verdict = enforceReviewerExecution(log, loopRes.Terminal.Extra, reviewDiff, reviewDiffErr,
-				verdict, loopRes.Transcript)
 			logReviewerFindings(log, loopRes.Terminal.Extra)
-			// Per-clause coverage rail (#1554): require the reviewer to have
-			// covered each behaviour clause the issue enumerated, or flag the
-			// gap as a finding. Runs last so it sees the reviewer's full set
-			// of findings; records-and-logs, never changes the verdict.
-			applyIssueClauseCoverageForTask(log, task, loopRes)
-			// Cross-stage contradiction check (#1549): the reviewer asserts
-			// checkable facts about the branch; compare them against the
-			// ground-truth facts resolved above (reviewBase + reviewDiff). A
-			// disagreement -- e.g. the reviewer claims an empty branch that is
-			// demonstrably non-empty -- is recorded on the terminal result so
-			// the next pipeline step or a human can escalate instead of letting
-			// the last-spoken stage decide. Records-and-logs; never changes the
-			// verdict. Mirrors applyCoderGroundingRailForTask /
-			// applyNoFunctionalChangeForTask: a small wrapper beside the
-			// existing ones so runLLMPath's complexity budget is untouched.
-			applyCrossStageContradictionsForTask(ctx, log, workspace, reviewBase,
-				reviewDiff, reviewDiffErr, loopRes, verdict)
 		}
 		r := e.modelDecidedResult(ctx, start, transcriptRef, loopRes, verdict,
 			workspace, baseBranchOrDefault(task.Spec.Payload.BaseBranch))
@@ -1310,6 +1148,94 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	return r, nil
 }
 
+func (e *NativeAgentLoopExecutor) configureTerminalVerifier(
+	ctx context.Context,
+	task *meithealv1alpha1.AgenticTask,
+	agent *meithealv1alpha1.Agent,
+	workspace, issueText string,
+	log logr.Logger,
+	cfg *LoopConfig,
+	gateAdvisories *[]advisory,
+) string {
+	if agent.Spec.Role == meithealv1alpha1.AgentRoleCoder {
+		cfg.MaxVerifyRetries = coderGateMaxRetries
+		evidenceBaseSHA := e.resolveEvidenceBaseSHA(ctx, task, workspace, log)
+		cfg.VerifyTerminal = wrapUniversalHygieneGate(
+			wrapOwnedFilesGateWithProfile(
+				makeCoderGateVerifier(
+					workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
+				workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, task.Spec.GateProfile, execCommandRunner,
+			),
+			workspace, evidenceBaseSHA, execCommandRunner,
+		)
+		return evidenceBaseSHA
+	}
+	if task.Spec.Kind == meithealv1alpha1.AgenticTaskKindPlan {
+		cfg.MaxVerifyRetries = coderGateMaxRetries
+		cfg.VerifyTerminal = makePlannerYAMLVerifier(log)
+	}
+	return ""
+}
+
+func (e *NativeAgentLoopExecutor) applyLegacyReviewerRails(
+	ctx context.Context,
+	log logr.Logger,
+	task *meithealv1alpha1.AgenticTask,
+	workspace, reviewBase string,
+	reviewDiff []string,
+	reviewDiffErr error,
+	loopRes *LoopResult,
+	verdict meithealv1alpha1.AgenticTaskVerdict,
+) (meithealv1alpha1.AgenticTaskVerdict, meithealv1alpha1.AgenticTaskFailureReason) {
+	reconcileReviewerIssueAsk(log, loopRes.Transcript, loopRes.Terminal.Extra)
+	var reviewerErrorReason meithealv1alpha1.AgenticTaskFailureReason
+	verdict, reviewerErrorReason = runEmptyClaimRail(ctx, log, workspace,
+		reviewBase, reviewDiff, reviewDiffErr, loopRes.Terminal.Extra,
+		loopRes.Terminal.Summary, verdict)
+	verdict = enforceReviewerGroundedFindings(log, loopRes.Terminal.Extra, verdict,
+		reviewerGroundedChangedLines(ctx, log, workspace, reviewBase, reviewDiff, reviewDiffErr))
+	verdict = enforceReviewerVerdictFromFindings(log, loopRes.Terminal.Extra, verdict,
+		reviewerGroundedChangedLines(ctx, log, workspace, reviewBase, reviewDiff, reviewDiffErr))
+
+	var scopeDriftDetected bool
+	var scopeMatched []string
+	if reviewDiffErr == nil {
+		resolvedGate := task.Spec.GateProfile.Resolve()
+		scopeAdded, _ := repo.DiffAdded(ctx, workspace, reviewBase)
+		scopeReadFile := func(relPath string) ([]byte, error) {
+			return os.ReadFile(filepath.Join(workspace, relPath))
+		}
+		scopeReadAddedLines := func(relPath string) (string, error) {
+			return repo.DiffAddedLines(ctx, workspace, reviewBase, relPath)
+		}
+		verdict = enforceReviewerScopeOverlap(log, loopRes.Terminal.Extra,
+			extractFetchIssueBody(loopRes.Transcript), reviewDiff, verdict,
+			resolvedGate.SourceExtensions,
+			testLayoutFrom(resolvedGate.TestLayout),
+			scopeAdded, scopeReadFile, scopeReadAddedLines)
+		scopeDriftDetected, _ = loopRes.Terminal.Extra["scopeDriftDetected"].(bool)
+		scopeMatched, _ = loopRes.Terminal.Extra["scopeMatched"].([]string)
+	} else {
+		recordRailSkipped(loopRes.Terminal.Extra, railScopeOverlap, skipReasonNoDiff)
+		log.Info("reviewer scope: ground-truth diff unavailable; skipping scope check",
+			"err", reviewDiffErr.Error())
+	}
+
+	verdict = enforceReviewerOutOfDiffFindings(log, loopRes.Terminal.Extra, verdict,
+		reviewDiff, reviewDiffErr)
+	verdict = enforceReviewerIssueAsk(log, loopRes.Terminal.Extra, verdict,
+		scopeDriftDetected, scopeMatched)
+	verdict = enforceReviewerUnverifiedSummary(log, loopRes.Terminal.Extra,
+		loopRes.Terminal.Summary, verdict)
+	applyReviewerDiffGateForTask(log, loopRes, verdict)
+	verdict = enforceReviewerExecution(log, loopRes.Terminal.Extra, reviewDiff, reviewDiffErr,
+		verdict, loopRes.Transcript)
+	applyIssueClauseCoverageForTask(log, task, loopRes)
+	applyCrossStageContradictionsForTask(ctx, log, workspace, reviewBase,
+		reviewDiff, reviewDiffErr, loopRes, verdict)
+	return verdict, reviewerErrorReason
+}
+
 func (e *NativeAgentLoopExecutor) applyLegacyPostCommitRails(
 	ctx context.Context,
 	log logr.Logger,
@@ -1418,6 +1344,9 @@ func (e *NativeAgentLoopExecutor) envtestGateOutcome(
 	start time.Time, transcriptRef corev1.ObjectReference, loopRes *LoopResult,
 	gateAdvisories *[]advisory, cloneURL string,
 ) (settled bool, downgrade *Result, feedback string, retry bool) {
+	if !usesLegacyForemanGate(task.Spec.GateProfile) {
+		return true, nil, "", false
+	}
 	// resolveUpstreamForRun, not the bare slug: the gate needs the CANONICAL
 	// repo URL to diff against merge-base rather than the fork's base tip
 	// (#1731). Threading it here rather than through the parameter list keeps
@@ -4810,10 +4739,37 @@ func progressConfigFromAgent(agent *meithealv1alpha1.Agent) ProgressConfig {
 	// qwen reviewer correctly investigate a diff for 16 turns and get
 	// force-terminated by EditFreeStreak even though it was making
 	// progress; the devstral reviewer wedged on a separate OAI issue.
-	if agent != nil && agent.Spec.Role == meithealv1alpha1.AgentRoleReviewer {
+	if isReadOnlyAgent(agent) {
 		cfg.EditFreeTurnsLimit = 0
 	}
 	return cfg
+}
+
+// isReadOnlyAgent reports whether an Agent cannot edit files (either by role
+// or because its tool whitelist omits file-editing tools), so the coder-only
+// EditFreeTurnsLimit stuck-loop signal never fires on planners, reviewers,
+// product managers, researchers, or QA agents.
+func isReadOnlyAgent(agent *meithealv1alpha1.Agent) bool {
+	if agent == nil {
+		return false
+	}
+	switch agent.Spec.Role {
+	case meithealv1alpha1.AgentRoleReviewer,
+		meithealv1alpha1.AgentRolePlanner,
+		meithealv1alpha1.AgentRoleProductManager,
+		meithealv1alpha1.AgentRoleResearcher,
+		meithealv1alpha1.AgentRoleQA:
+		return true
+	}
+	if len(agent.Spec.Tools) > 0 {
+		for _, t := range agent.Spec.Tools {
+			if t == "write_file" || t == "str_replace" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // workspaceOrientationBlock renders the anchor block prepended to
