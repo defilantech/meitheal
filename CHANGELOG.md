@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/defilantech/meitheal/compare/v0.2.0...v0.2.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **agent,board:** gate legacy reviewer rails, fix read-only stuck-loop, validate planner YAML in-loop & fix cd/pill bugs ([#90](https://github.com/defilantech/meitheal/issues/90)) ([903a89c](https://github.com/defilantech/meitheal/commit/903a89c14740d7dc62cd2a511e3cc83e728ca370))
+
 ## [0.2.0](https://github.com/defilantech/meitheal/compare/v0.1.6...v0.2.0) (2026-12-20)
 
 
