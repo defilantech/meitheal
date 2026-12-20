@@ -867,6 +867,7 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 		applyStalenessCheckForTask(ctx, log, task, workspace)
 	}
 	userPrompt := buildUserPrompt(task)
+	userPrompt = appendPRDescriptionGuidance(userPrompt, workspace, task)
 	// #1839: when setupTaskBranch left the workspace mid-rebase for the coder
 	// to resolve, lead with the conflict so it is the first thing the model
 	// acts on. A GO that leaves the tree mid-rebase or still conflicted is
@@ -2909,9 +2910,19 @@ func (e *NativeAgentLoopExecutor) openPullRequest(
 		head = forkOwner + ":" + p.Branch
 		headSlug = forkOwner + "/" + forkRepo
 	}
-	title, _ := ch.HeadCommitSubject(ctx, headSlug, p.Branch)
+	title := ""
+	if pt, ok := extra["prTitle"].(string); ok {
+		title = sanitizePRTitle(pt)
+	}
 	if title == "" {
-		title = fmt.Sprintf("Fix #%d", p.Issue)
+		title, _ = ch.HeadCommitSubject(ctx, headSlug, p.Branch)
+	}
+	if title == "" {
+		if p.Issue > 0 {
+			title = fmt.Sprintf("Fix #%d", p.Issue)
+		} else {
+			title = "Meitheal: " + task.Name
+		}
 	}
 	// Body: the PR description has its own home (#1568). summary is a
 	// one-sentence outcome line capped at 280 bytes (logs, status, audit);
@@ -3880,7 +3891,11 @@ func buildUserPrompt(task *meithealv1alpha1.AgenticTask) string {
 	var b strings.Builder
 	switch task.Spec.Kind {
 	case meithealv1alpha1.AgenticTaskKindIssueFix:
-		fmt.Fprintf(&b, "You are working on issue #%d of repository %s.\n\n", p.Issue, p.Repo)
+		if p.Issue > 0 {
+			fmt.Fprintf(&b, "You are working on issue #%d of repository %s.\n\n", p.Issue, p.Repo)
+		} else {
+			fmt.Fprintf(&b, "You are working on repository %s.\n\n", p.Repo)
+		}
 		b.WriteString("Today's date is ")
 		b.WriteString(nowFunc().UTC().Format("2006-01-02"))
 		b.WriteString(". Treat this date as authoritative over your internal sense of time.\n\n")
@@ -3900,9 +3915,11 @@ func buildUserPrompt(task *meithealv1alpha1.AgenticTask) string {
 		}
 		b.WriteString("The repository is checked out in the workspace at the current branch.\n")
 		b.WriteString("Make the minimum change that addresses the issue, then call submit_result.\n")
-		b.WriteString("Include `Fixes #")
-		fmt.Fprintf(&b, "%d", p.Issue)
-		b.WriteString("` in the commit_message trailer when verdict is GO.\n")
+		if p.Issue > 0 {
+			b.WriteString("Include `Fixes #")
+			fmt.Fprintf(&b, "%d", p.Issue)
+			b.WriteString("` in the commit_message trailer when verdict is GO.\n")
+		}
 	case meithealv1alpha1.AgenticTaskKindReview:
 		// Build a non-empty user message for reviewer tasks. The
 		// reviewer.md system prompt directs the model to read the

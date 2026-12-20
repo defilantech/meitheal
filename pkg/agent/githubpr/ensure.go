@@ -194,12 +194,23 @@ func (c *Client) FindPRByHead(ctx context.Context, owner, repo, head, token stri
 // caller (a fix pass) has nothing better to fall back to than the body
 // it already has, so a failed update simply leaves the stale body in place.
 func (c *Client) UpdatePR(ctx context.Context, owner, repo, head, body, token string) (string, error) {
+	return c.UpdatePRDetails(ctx, owner, repo, head, "", body, token)
+}
+
+// UpdatePRDetails PATCHes the body (and optionally title, when non-empty) of
+// the open pull request for head. Used both when refreshing a fix cycle and
+// right before promoting a Draft PR to Ready for Review.
+func (c *Client) UpdatePRDetails(ctx context.Context, owner, repo, head, title, body, token string) (string, error) {
 	prNum, err := prNumberForHead(ctx, c, owner, repo, head, token)
 	if err != nil || prNum == "" {
 		return "", err
 	}
 	target := fmt.Sprintf("%s/repos/%s/%s/pulls/%s", c.base(), owner, repo, prNum)
-	payload, err := json.Marshal(map[string]string{"body": body})
+	fields := map[string]string{"body": body}
+	if t := strings.TrimSpace(title); t != "" {
+		fields["title"] = t
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return "", fmt.Errorf("githubpr: marshal: %w", err)
 	}

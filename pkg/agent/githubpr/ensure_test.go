@@ -229,6 +229,34 @@ func TestUpdatePR_PatchesExistingPR(t *testing.T) {
 	}
 }
 
+func TestUpdatePRDetails_PatchesTitleAndBody(t *testing.T) {
+	var gotPayload map[string]string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/o/r/pulls", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"number":42,"html_url":"https://github.com/o/r/pull/42","state":"open"}]`))
+	})
+	mux.HandleFunc("PATCH /repos/o/r/pulls/42", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"html_url":"https://github.com/o/r/pull/42"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c := &Client{HTTPClient: srv.Client(), BaseURL: srv.URL}
+
+	url, err := c.UpdatePRDetails(context.Background(), "o", "r",
+		"meitheal/wl-x/issue-7", "feat(api): add power headroom", "## What\n\nDetails", "tok")
+	if err != nil {
+		t.Fatalf("UpdatePRDetails: %v", err)
+	}
+	if url != "https://github.com/o/r/pull/42" {
+		t.Fatalf("want PR 42, got %q", url)
+	}
+	if gotPayload["title"] != "feat(api): add power headroom" || gotPayload["body"] != "## What\n\nDetails" {
+		t.Fatalf("unexpected PATCH payload: %+v", gotPayload)
+	}
+}
+
 // TestUpdatePR_ReturnsEmptyWhenNoOpenPR: a head with no open PR leaves
 // nothing to PATCH, so UpdatePR returns an empty URL and no error — the
 // caller keeps whatever body it has.

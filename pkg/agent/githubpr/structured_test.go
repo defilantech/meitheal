@@ -79,4 +79,19 @@ func TestStructuredPRBody(t *testing.T) {
 	if !strings.Contains(withSibling, "Fixes #77") {
 		t.Fatalf("expected Fixes #77 despite sibling #770:\n%s", withSibling)
 	}
+
+	// Optional Why / How / Verification sections render cleanly when set.
+	full := StructuredPRBody(StructuredPRInput{
+		Contract:     "Add node power headroom.",
+		Why:          "Operators need facility headroom visibility.",
+		How:          "- Added readNodePower and Prometheus gauges.",
+		Verification: "All 6 CI checks passed.",
+		Issue:        109,
+		Workload:     "wl-109",
+	})
+	for _, want := range []string{"## What", "## Why", "## How", "## Verification", "All 6 CI checks passed."} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("expected %q in StructuredPRBody:\n%s", want, full)
+		}
+	}
 }

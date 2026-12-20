@@ -43,8 +43,11 @@ type StructuredPRSlice struct {
 // prBody prose.
 type StructuredPRInput struct {
 	Contract      string
+	Why           string
+	How           string
 	Slices        []StructuredPRSlice
 	ReviewSummary string
+	Verification  string
 	Issue         int32
 	Workload      string
 	PlannerModel  string
@@ -58,6 +61,18 @@ func StructuredPRBody(in StructuredPRInput) string {
 	b.WriteString("## What\n\n")
 	if c := strings.TrimSpace(in.Contract); c != "" {
 		b.WriteString(c)
+		b.WriteString("\n\n")
+	}
+
+	if why := strings.TrimSpace(in.Why); why != "" {
+		b.WriteString("## Why\n\n")
+		b.WriteString(why)
+		b.WriteString("\n\n")
+	}
+
+	if how := strings.TrimSpace(in.How); how != "" {
+		b.WriteString("## How\n\n")
+		b.WriteString(how)
 		b.WriteString("\n\n")
 	}
 
@@ -80,6 +95,12 @@ func StructuredPRBody(in StructuredPRInput) string {
 	if rev := strings.TrimSpace(in.ReviewSummary); rev != "" {
 		b.WriteString("## Review\n\n")
 		b.WriteString(rev)
+		b.WriteString("\n\n")
+	}
+
+	if ver := strings.TrimSpace(in.Verification); ver != "" {
+		b.WriteString("## Verification\n\n")
+		b.WriteString(ver)
 		b.WriteString("\n\n")
 	}
 

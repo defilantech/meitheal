@@ -34,15 +34,23 @@ import (
 )
 
 type fakeWorkloadCIClient struct {
-	pr          *githubpr.Result
-	ciBySHA     map[string]githubpr.CommitCIStatus
-	logsByJobID map[int64]string
-	readyCalls  []string
-	ensureCalls int
+	pr            *githubpr.Result
+	ciBySHA       map[string]githubpr.CommitCIStatus
+	logsByJobID   map[int64]string
+	commitSubject string
+	readyCalls    []string
+	ensureCalls   int
+	ensureTitle   string
+	ensureBody    string
+	updateCalls   int
+	updatedTitle  string
+	updatedBody   string
 }
 
-func (f *fakeWorkloadCIClient) EnsurePR(_ context.Context, _, _, _, _, _, _ string, draft bool, _ string) (*githubpr.Result, error) {
+func (f *fakeWorkloadCIClient) EnsurePR(_ context.Context, _, _, _, _, title, body string, draft bool, _ string) (*githubpr.Result, error) {
 	f.ensureCalls++
+	f.ensureTitle = title
+	f.ensureBody = body
 	if f.pr == nil {
 		f.pr = &githubpr.Result{
 			URL:     "https://github.com/defilantech/infercost/pull/200",
@@ -57,6 +65,20 @@ func (f *fakeWorkloadCIClient) EnsurePR(_ context.Context, _, _, _, _, _, _ stri
 
 func (f *fakeWorkloadCIClient) FindPRByHead(_ context.Context, _, _, _, _ string) (*githubpr.Result, error) {
 	return f.pr, nil
+}
+
+func (f *fakeWorkloadCIClient) HeadCommitSubject(_ context.Context, _, _, _, _ string) string {
+	return f.commitSubject
+}
+
+func (f *fakeWorkloadCIClient) UpdatePRDetails(_ context.Context, _, _, _, title, body, _ string) (string, error) {
+	f.updateCalls++
+	f.updatedTitle = title
+	f.updatedBody = body
+	if f.pr != nil {
+		return f.pr.URL, nil
+	}
+	return "", nil
 }
 
 func (f *fakeWorkloadCIClient) FetchCommitCIStatus(_ context.Context, _, _, sha, _ string) (githubpr.CommitCIStatus, error) {
@@ -122,6 +144,7 @@ func TestWorkloadCIFullFeedbackLoopAndReadyForReview(t *testing.T) {
 	}
 
 	fakeCI := &fakeWorkloadCIClient{
+		commitSubject: "feat(controller): add node power headroom",
 		ciBySHA: map[string]githubpr.CommitCIStatus{
 			"sha-attempt-1": {State: githubpr.CIPending, TotalChecks: 2, PendingCount: 1},
 			"sha-attempt-2": {State: githubpr.CIPassed, TotalChecks: 2},
@@ -156,6 +179,14 @@ func TestWorkloadCIFullFeedbackLoopAndReadyForReview(t *testing.T) {
 	_ = kc.Get(context.Background(), req.NamespacedName, &got)
 	if got.Status.Phase != meithealv1alpha1.WorkloadPhaseVerifyingCI || got.Status.PullRequestURL == "" || fakeCI.ensureCalls != 1 {
 		t.Fatalf("expected VerifyingCI with Draft PR opened, got phase=%s pr=%q ensureCalls=%d", got.Status.Phase, got.Status.PullRequestURL, fakeCI.ensureCalls)
+	}
+	if fakeCI.ensureTitle != "feat(controller): add node power headroom" {
+		t.Fatalf("expected Draft PR title from HeadCommitSubject, got %q", fakeCI.ensureTitle)
+	}
+	for _, want := range []string{"## What", "## Why", "## How", "## Verification"} {
+		if !strings.Contains(fakeCI.ensureBody, want) {
+			t.Fatalf("expected structured Draft PR body containing %q, got:\n%s", want, fakeCI.ensureBody)
+		}
 	}
 
 	// 2. CI fails on sha-attempt-1 -> operator fetches job log and emits story-ci-cifix-1.
@@ -206,6 +237,15 @@ func TestWorkloadCIFullFeedbackLoopAndReadyForReview(t *testing.T) {
 	}
 	if len(fakeCI.readyCalls) != 1 || fakeCI.readyCalls[0] != "PR_kwDO200" {
 		t.Fatalf("expected MarkPRReadyForReview(PR_kwDO200), got %v", fakeCI.readyCalls)
+	}
+	if fakeCI.updateCalls != 1 {
+		t.Fatalf("expected UpdatePRDetails refresh before MarkPRReadyForReview, got %d calls", fakeCI.updateCalls)
+	}
+	if fakeCI.updatedTitle != "feat(controller): add node power headroom" {
+		t.Fatalf("unexpected refreshed PR title: %q", fakeCI.updatedTitle)
+	}
+	if !strings.Contains(fakeCI.updatedBody, "all 2 CI check(s) passed") || !strings.Contains(fakeCI.updatedBody, "1 automatic CI-fix iteration(s)") {
+		t.Fatalf("expected final CI pass note in refreshed PR body, got:\n%s", fakeCI.updatedBody)
 	}
 }
 
@@ -273,5 +313,103 @@ func TestWorkloadCIBudgetExhaustedStaysDraftAndFails(t *testing.T) {
 	}
 	if len(fakeCI.readyCalls) != 0 {
 		t.Fatalf("failing PR must stay Draft and never call MarkPRReadyForReview, got %v", fakeCI.readyCalls)
+	}
+}
+
+func TestWorkloadCIPrefersCoderAuthoredPRBodyAndPreservesAcrossCIFix(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = meithealv1alpha1.AddToScheme(scheme)
+
+	waitCI := true
+	wl := &meithealv1alpha1.Workload{
+		ObjectMeta: metav1.ObjectMeta{Name: "story-authored", Namespace: "meitheal-system"},
+		Spec: meithealv1alpha1.WorkloadSpec{
+			Intent:        "Raw long intent string that should not become the PR title",
+			Repo:          "defilantech/infercost",
+			BaseBranch:    "main",
+			Issues:        []int32{109},
+			CoderAgentRef: &corev1.LocalObjectReference{Name: "coder"},
+			WaitForCI:     &waitCI,
+		},
+		Status: meithealv1alpha1.WorkloadStatus{
+			Phase: meithealv1alpha1.WorkloadPhaseDispatched,
+			Tasks: []corev1.ObjectReference{
+				{Name: "story-authored-code-1", Namespace: "meitheal-system"},
+				{Name: "story-authored-cifix-1", Namespace: "meitheal-system"},
+			},
+		},
+	}
+	t0 := metav1.NewTime(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+	t1 := metav1.NewTime(t0.Add(3 * time.Minute))
+
+	codeTask := &meithealv1alpha1.AgenticTask{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "story-authored-code-1",
+			Namespace: "meitheal-system",
+			Labels:    map[string]string{labelWorkload: "story-authored", labelStep: "code-1"},
+		},
+		Spec: meithealv1alpha1.AgenticTaskSpec{Kind: meithealv1alpha1.AgenticTaskKindIssueFix},
+		Status: meithealv1alpha1.AgenticTaskStatus{
+			Phase:      meithealv1alpha1.AgenticTaskPhaseSucceeded,
+			Verdict:    meithealv1alpha1.AgenticTaskVerdictGo,
+			Branch:     "meitheal/story-authored/slice-1",
+			CommitSHA:  "sha-v1",
+			FinishedAt: &t0,
+			Result: &runtime.RawExtension{
+				Raw: []byte(`{"summary":"implemented headroom","extra":{"modelExtra":{"prTitle":"feat(controller): compute node power headroom","prBody":"## What\n\nWires headroom into CostProfileReconciler.\n\n## Why\n\nNeeded for capacity alerts.\n\n## How\n\nAdded readNodePower and gauge updates."}}}`),
+			},
+		},
+	}
+	cifixTask := &meithealv1alpha1.AgenticTask{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "story-authored-cifix-1",
+			Namespace: "meitheal-system",
+			Labels:    map[string]string{labelWorkload: "story-authored", labelStep: "cifix-1"},
+		},
+		Spec: meithealv1alpha1.AgenticTaskSpec{Kind: meithealv1alpha1.AgenticTaskKindIssueFix},
+		Status: meithealv1alpha1.AgenticTaskStatus{
+			Phase:      meithealv1alpha1.AgenticTaskPhaseSucceeded,
+			Verdict:    meithealv1alpha1.AgenticTaskVerdictGo,
+			Branch:     "meitheal/story-authored/slice-1",
+			CommitSHA:  "sha-v2",
+			FinishedAt: &t1,
+			Result: &runtime.RawExtension{
+				Raw: []byte(`{"summary":"fixed revive lint warning","extra":{"modelExtra":{}}}`),
+			},
+		},
+	}
+
+	fakeCI := &fakeWorkloadCIClient{
+		commitSubject: "fix(lint): rename shadowed variable",
+		ciBySHA: map[string]githubpr.CommitCIStatus{
+			"sha-v2": {State: githubpr.CIPassed, TotalChecks: 6},
+		},
+	}
+	kc := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&meithealv1alpha1.Workload{}, &meithealv1alpha1.AgenticTask{}).
+		WithObjects(wl, codeTask, cifixTask).
+		Build()
+	r := &WorkloadReconciler{Client: kc, Scheme: scheme, CIClient: fakeCI}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "story-authored", Namespace: "meitheal-system"}}
+
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile failed: %v", err)
+	}
+	if fakeCI.ensureTitle != "feat(controller): compute node power headroom" {
+		t.Fatalf("expected coder prTitle to win over cifix commit subject, got %q", fakeCI.ensureTitle)
+	}
+	for _, want := range []string{
+		"## What",
+		"Wires headroom into CostProfileReconciler.",
+		"## Why",
+		"## How",
+		"### CI Verification",
+		"all 6 CI check(s) passed",
+		"Fixes #109",
+	} {
+		if !strings.Contains(fakeCI.updatedBody, want) {
+			t.Fatalf("refreshed PR body missing %q:\n%s", want, fakeCI.updatedBody)
+		}
 	}
 }
