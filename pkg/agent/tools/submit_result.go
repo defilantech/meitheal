@@ -175,9 +175,9 @@ func (SubmitResultTool) Schema() oai.ToolSchemaDef {
       "Full commit message: subject, body, and Fixes #N if applicable. The executor commits your edits with it."},
   "extra": {"type": "object",
     "description":
-      "Structured extra fields surfaced in status.result.extra. Set prBody for the ` +
-			`untruncated PR description (following the repo PR template when present) and ` +
-			`optionally prTitle for a concise PR title."},
+      "Structured extra fields surfaced in status.result.extra. For code/review tasks: ` +
+			`set prBody (untruncated PR description) and optionally prTitle. For PM/planner/QA ` +
+			`tasks: follow your system prompt's JSON schema instead of prBody."},
 "concerns": {"type": "array",
     "description":
       "Set a concern of kind novelty if the change would copy code, text or design ` +

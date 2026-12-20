@@ -375,7 +375,7 @@ func TestWorkloadCIPrefersCoderAuthoredPRBodyAndPreservesAcrossCIFix(t *testing.
 			CommitSHA:  "sha-v2",
 			FinishedAt: &t1,
 			Result: &runtime.RawExtension{
-				Raw: []byte(`{"summary":"fixed revive lint warning","extra":{"modelExtra":{}}}`),
+				Raw: []byte(`{"summary":"fixed revive lint warning","extra":{"modelExtra":{"prTitle":"fix(lint): drop unused param","prBody":"## What\n\nOnly dropped unused param."}}}`),
 			},
 		},
 	}

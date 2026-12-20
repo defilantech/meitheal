@@ -835,6 +835,31 @@ func (r *InitiativeReconciler) ensureQAWaiverDecision(
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	summary := fmt.Sprintf("QA validation failed on Initiative %q (task %s)", initObj.Spec.Title, qaTask.Name)
+	evidence := map[string]string{
+		"task":    qaTask.Name,
+		"verdict": string(qaTask.Status.Verdict),
+	}
+	if qaTask.Status.Result != nil && len(qaTask.Status.Result.Raw) > 0 {
+		var qaRes struct {
+			Summary string `json:"summary"`
+			Extra   struct {
+				ModelExtra map[string]any `json:"modelExtra"`
+			} `json:"extra"`
+		}
+		if err := json.Unmarshal(qaTask.Status.Result.Raw, &qaRes); err == nil {
+			if s := strings.TrimSpace(qaRes.Summary); s != "" {
+				evidence["summary"] = s
+				if len(s) > 280 {
+					s = strings.TrimSpace(s[:280]) + "..."
+				}
+				summary = fmt.Sprintf("QA validation failed on Initiative %q: %s", initObj.Spec.Title, s)
+			}
+			if ask, ok := qaRes.Extra.ModelExtra["issueAsk"].(string); ok && strings.TrimSpace(ask) != "" {
+				evidence["issueAsk"] = strings.TrimSpace(ask)
+			}
+		}
+	}
 	dec := meithealv1alpha1.Decision{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      decName,
@@ -850,7 +875,8 @@ func (r *InitiativeReconciler) ensureQAWaiverDecision(
 			Repo:          initObj.Status.Repo,
 			Stage:         "qa",
 			Kind:          meithealv1alpha1.DecisionKindQAWaiver,
-			Summary:       fmt.Sprintf("QA validation failed on Initiative %q (task %s)", initObj.Spec.Title, qaTask.Name),
+			Summary:       summary,
+			Evidence:      evidence,
 			Options:       []string{"retry", "waive", "dismiss"},
 		},
 	}

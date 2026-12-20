@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -378,7 +379,9 @@ func (r *WorkloadReconciler) collectCIFailureFeedback(
 	st githubpr.CommitCIStatus,
 ) string {
 	var b strings.Builder
-	b.WriteString("Repository GitHub CI checks failed on the draft PR branch. Fix every failure below, run the repository checks locally if available, and resubmit.\n\n")
+	b.WriteString("Repository GitHub CI checks failed on the draft PR branch. Fix every failure below, " +
+		"run the repository checks locally if available, and resubmit. Keep your fix scoped to the failing CI " +
+		"checks; do not replace the PR's overall title or description with only a CI-fix note.\n\n")
 	fetchedLogs := 0
 	for _, fc := range st.FailedChecks {
 		fmt.Fprintf(&b, "## Failing Check: %s (%s)\n", fc.Name, fc.Conclusion)
@@ -540,41 +543,18 @@ func extractWorkloadPRMeta(children []meithealv1alpha1.AgenticTask, headBranch s
 			continue
 		}
 
-		var env struct {
-			Summary string `json:"summary"`
-			Extra   struct {
-				PRBody     string         `json:"prBody"`
-				PRTitle    string         `json:"prTitle"`
-				ModelExtra map[string]any `json:"modelExtra"`
-			} `json:"extra"`
-		}
-		if c.Status.Result != nil && len(c.Status.Result.Raw) > 0 {
-			_ = json.Unmarshal(c.Status.Result.Raw, &env)
-		}
-
-		prBody := strings.TrimSpace(env.Extra.PRBody)
-		if prBody == "" && env.Extra.ModelExtra != nil {
-			if s, ok := env.Extra.ModelExtra["prBody"].(string); ok {
-				prBody = strings.TrimSpace(s)
-			}
-		}
-		prTitle := cleanSingleLine(env.Extra.PRTitle)
-		if prTitle == "" && env.Extra.ModelExtra != nil {
-			if s, ok := env.Extra.ModelExtra["prTitle"].(string); ok {
-				prTitle = cleanSingleLine(s)
-			}
-		}
-		summary := strings.TrimSpace(env.Summary)
+		summary, prTitle, prBody := decodeTaskPREnvelope(c.Status.Result)
 
 		switch c.Spec.Kind {
 		case meithealv1alpha1.AgenticTaskKindIssueFix:
 			if !c.SucceededOnTarget() {
 				continue
 			}
-			if prBody != "" {
+			isCIFix := strings.HasPrefix(c.Labels[labelStep], "cifix-")
+			if prBody != "" && (!isCIFix || meta.coderPRBody == "") {
 				meta.coderPRBody = prBody
 			}
-			if prTitle != "" {
+			if prTitle != "" && (!isCIFix || meta.coderPRTitle == "") {
 				meta.coderPRTitle = prTitle
 			}
 			if summary != "" {
@@ -616,6 +596,36 @@ func taskTimestamp(t *meithealv1alpha1.AgenticTask) time.Time {
 		return t.Status.FinishedAt.Time
 	}
 	return t.CreationTimestamp.Time
+}
+
+func decodeTaskPREnvelope(raw *runtime.RawExtension) (summary, prTitle, prBody string) {
+	if raw == nil || len(raw.Raw) == 0 {
+		return "", "", ""
+	}
+	var env struct {
+		Summary string `json:"summary"`
+		Extra   struct {
+			PRBody     string         `json:"prBody"`
+			PRTitle    string         `json:"prTitle"`
+			ModelExtra map[string]any `json:"modelExtra"`
+		} `json:"extra"`
+	}
+	if err := json.Unmarshal(raw.Raw, &env); err != nil {
+		return "", "", ""
+	}
+	prBody = strings.TrimSpace(env.Extra.PRBody)
+	if prBody == "" && env.Extra.ModelExtra != nil {
+		if s, ok := env.Extra.ModelExtra["prBody"].(string); ok {
+			prBody = strings.TrimSpace(s)
+		}
+	}
+	prTitle = cleanSingleLine(env.Extra.PRTitle)
+	if prTitle == "" && env.Extra.ModelExtra != nil {
+		if s, ok := env.Extra.ModelExtra["prTitle"].(string); ok {
+			prTitle = cleanSingleLine(s)
+		}
+	}
+	return strings.TrimSpace(env.Summary), prTitle, prBody
 }
 
 func cleanSingleLine(s string) string {

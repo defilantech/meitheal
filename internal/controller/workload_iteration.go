@@ -466,6 +466,9 @@ type iterationPlan struct {
 	steps []meithealv1alpha1.PipelineStep
 	// iterated are the issues a fix iteration step was emitted for.
 	iterated []int32
+	// plannedIter is the fix iteration round emitted for a planner-driven
+	// Workload (0 when none).
+	plannedIter int
 	// rereviewed are the issues a re-review step was emitted for (#41).
 	rereviewed []int32
 	// rerunOf are the untrusted reviews those re-review steps re-run.
@@ -520,6 +523,9 @@ type iterationPlan struct {
 func reviewIterationSteps(
 	w *meithealv1alpha1.Workload, children []meithealv1alpha1.AgenticTask,
 ) iterationPlan {
+	if isPlannedWorkload(w) {
+		return plannedReviewIterationSteps(w, children)
+	}
 	var plan iterationPlan
 	maxIter := effectiveMaxReviewIterations(w)
 	if maxIter <= 0 ||
@@ -797,7 +803,13 @@ func reviewFeedbackSection(t *meithealv1alpha1.AgenticTask) string {
 func activeChildren(
 	w *meithealv1alpha1.Workload, children []meithealv1alpha1.AgenticTask,
 ) []meithealv1alpha1.AgenticTask {
-	if len(w.Spec.Pipeline) > 0 || len(w.Spec.Issues) == 0 {
+	if len(w.Spec.Pipeline) > 0 {
+		return children
+	}
+	if isPlannedWorkload(w) {
+		return activePlannedChildren(children)
+	}
+	if len(w.Spec.Issues) == 0 {
 		return children
 	}
 
@@ -856,6 +868,9 @@ func activeChildren(
 // from observed state (not incremented) so reconcile echoes cannot
 // inflate it.
 func countReviewIterations(w *meithealv1alpha1.Workload, stepNames map[string]struct{}) int32 {
+	if isPlannedWorkload(w) {
+		return countPlannedReviewIterations(stepNames)
+	}
 	var total int32
 	for _, n := range w.Spec.Issues {
 		best := 0
@@ -980,6 +995,14 @@ func emissionConditions(
 			Reason: "ReviewerNoGo",
 			Message: fmt.Sprintf("issues %s re-dispatched to the coder after reviewer NO-GO (%d task(s) created, %d suppressed)",
 				joinInt32(plan.iterated), len(created)-createdRerun, droppedIter),
+		})
+	} else if plan.plannedIter > 0 {
+		conds = append(conds, metav1.Condition{
+			Type:   conditionTypeReviewIterationTriggered,
+			Status: metav1.ConditionTrue,
+			Reason: "ReviewerNoGo",
+			Message: fmt.Sprintf("planned workload re-dispatched to the coder after reviewer NO-GO (round r%d, %d task(s) created, %d suppressed)",
+				plan.plannedIter, len(created)-createdRerun, droppedIter),
 		})
 	}
 	if len(plan.rereviewed) > 0 {
