@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/defilantech/meitheal/compare/v0.2.2...v0.2.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **agent:** validate RawSummary and extra.slicePlan in planner YAML verifier ([#95](https://github.com/defilantech/meitheal/issues/95)) ([ba934a0](https://github.com/defilantech/meitheal/commit/ba934a082059c5c41a8316afd2f5a9d6702e84ea))
+
 ## [0.2.2](https://github.com/defilantech/meitheal/compare/v0.2.1...v0.2.2) (2026-12-20)
 
 
