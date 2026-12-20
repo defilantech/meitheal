@@ -237,6 +237,38 @@ func TestMakePlannerYAMLVerifier(t *testing.T) {
 	if err != nil || !pass || fb != "" {
 		t.Fatalf("expected valid YAML to pass, got pass=%v fb=%q err=%v", pass, fb, err)
 	}
+
+	// Long valid YAML truncated in Summary (>280 bytes) must validate RawSummary and pass.
+	longPlan := "contract: |\n  " + strings.Repeat("Shared semantics and pre-made decisions. ", 15) +
+		"\nslices:\n  - name: crd-readme\n    files:\n      - README.md\n    task: Update README.\n"
+	truncated := &ToolResult{
+		Verdict:    "GO",
+		Summary:    longPlan[:250] + " …",
+		RawSummary: longPlan,
+	}
+	pass, fb, err = v(context.Background(), truncated, nil)
+	if err != nil || !pass || fb != "" {
+		t.Fatalf("expected long YAML in RawSummary to pass despite truncated Summary, "+
+			"got pass=%v fb=%q err=%v", pass, fb, err)
+	}
+
+	// Structured extra.slicePlan passes even when Summary is plain prose.
+	structured := &ToolResult{
+		Verdict: "GO",
+		Summary: "planned 1 slice",
+		Extra: map[string]any{
+			planExtraKeySlicePlan: map[string]any{
+				"contract": "Update README",
+				"slices": []map[string]any{
+					{"name": "docs", "files": []string{"README.md"}, "task": "Add headroom section"},
+				},
+			},
+		},
+	}
+	pass, fb, err = v(context.Background(), structured, nil)
+	if err != nil || !pass || fb != "" {
+		t.Fatalf("expected structured extra.slicePlan to pass, got pass=%v fb=%q err=%v", pass, fb, err)
+	}
 }
 
 func TestProgressConfigDisablesEditFreeStreakForReadOnlyAgents(t *testing.T) {

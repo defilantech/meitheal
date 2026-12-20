@@ -193,21 +193,47 @@ func makePlannerYAMLVerifier(log logr.Logger) TerminalVerifier {
 		if v != meithealv1alpha1.AgenticTaskVerdictGo {
 			return true, "", nil
 		}
-		if _, _, err := ParsePlannerOutput(terminal.Summary); err != nil {
+		// Honor structured extra.slicePlan when supplied (mirrors finalizePlanTaskResult).
+		if rawStructured, ok := terminal.Extra[planExtraKeySlicePlan]; ok && rawStructured != nil {
+			if b, err := json.Marshal(rawStructured); err == nil {
+				var parsed rawSlicePlan
+				if uerr := json.Unmarshal(b, &parsed); uerr == nil {
+					spec := parsed.toSpec()
+					if errs := meithealv1alpha1.ValidateSlicePlan(&spec, field.NewPath("slicePlan")); len(errs) == 0 {
+						return true, "", nil
+					} else {
+						msg := errs.ToAggregate().Error()
+						log.Info("planner structured slicePlan gate failed; returning feedback", "err", msg)
+						return false, plannerYAMLFeedback(msg), nil
+					}
+				}
+			}
+		}
+		// SubmitResultTool truncates Summary to MaxSubmitSummaryLen (280 bytes)
+		// and preserves the full text in RawSummary; validate RawSummary first so
+		// multi-hundred-byte YAML plans are not falsely truncated before `slices:`.
+		rawPlanText := terminal.RawSummary
+		if rawPlanText == "" {
+			rawPlanText = terminal.Summary
+		}
+		if _, _, err := ParsePlannerOutput(rawPlanText); err != nil {
 			log.Info("planner YAML gate failed; returning feedback for self-fix", "err", err.Error())
-			feedback := fmt.Sprintf(
-				"Your SlicePlan YAML failed validation:\n\n%s\n\n"+
-					"Fix the YAML syntax and call submit_result(verdict=\"GO\") again:\n"+
-					"- Never put text on the same line after a block scalar `|`; "+
-					"put block text starting on the next indented line.\n"+
-					"- Quote any single-line scalar string that contains a colon `:`.\n"+
-					"- Ensure `slices` has 1 to 4 valid entries with clean repo-relative `files` paths.",
-				err.Error(),
-			)
-			return false, feedback, nil
+			return false, plannerYAMLFeedback(err.Error()), nil
 		}
 		return true, "", nil
 	}
+}
+
+func plannerYAMLFeedback(errMsg string) string {
+	return fmt.Sprintf(
+		"Your SlicePlan YAML failed validation:\n\n%s\n\n"+
+			"Fix the YAML syntax and call submit_result(verdict=\"GO\") again:\n"+
+			"- Never put text on the same line after a block scalar `|`; "+
+			"put block text starting on the next indented line.\n"+
+			"- Quote any single-line scalar string that contains a colon `:`.\n"+
+			"- Ensure `slices` has 1 to 4 valid entries with clean repo-relative `files` paths.",
+		errMsg,
+	)
 }
 
 // ParsePlannerOutput extracts either a validated SlicePlanSpec or an
