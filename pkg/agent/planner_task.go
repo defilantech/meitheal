@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	meithealv1alpha1 "github.com/defilantech/meitheal/api/v1alpha1"
+	"github.com/defilantech/meitheal/pkg/agent/oai"
 	"github.com/defilantech/meitheal/pkg/agent/repo"
 )
 
@@ -176,6 +177,37 @@ func defaultBaseBranch(base string) string {
 		return "main"
 	}
 	return base
+}
+
+// makePlannerYAMLVerifier validates planner GO outputs in-loop before
+// accepting submit_result, so YAML syntax mistakes (such as inline text on the
+// same line after a `|` block scalar or an unquoted colon `:`) bounce back to
+// the planner for a quick 1-turn self-fix instead of terminating INCOMPLETE
+// and parking an unsliceable Decision.
+func makePlannerYAMLVerifier(log logr.Logger) TerminalVerifier {
+	return func(_ context.Context, terminal *ToolResult, _ []oai.Message) (bool, string, error) {
+		if terminal == nil {
+			return true, "", nil
+		}
+		v, _ := normalizeModelVerdict(terminal.Verdict)
+		if v != meithealv1alpha1.AgenticTaskVerdictGo {
+			return true, "", nil
+		}
+		if _, _, err := ParsePlannerOutput(terminal.Summary); err != nil {
+			log.Info("planner YAML gate failed; returning feedback for self-fix", "err", err.Error())
+			feedback := fmt.Sprintf(
+				"Your SlicePlan YAML failed validation:\n\n%s\n\n"+
+					"Fix the YAML syntax and call submit_result(verdict=\"GO\") again:\n"+
+					"- Never put text on the same line after a block scalar `|`; "+
+					"put block text starting on the next indented line.\n"+
+					"- Quote any single-line scalar string that contains a colon `:`.\n"+
+					"- Ensure `slices` has 1 to 4 valid entries with clean repo-relative `files` paths.",
+				err.Error(),
+			)
+			return false, feedback, nil
+		}
+		return true, "", nil
+	}
 }
 
 // ParsePlannerOutput extracts either a validated SlicePlanSpec or an

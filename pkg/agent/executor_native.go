@@ -937,24 +937,7 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	// gateAdvisories accumulates non-blocking findings from the gate that
 	// survive to the GO result's Extra map so the reviewer can act on them.
 	gateAdvisories := &[]advisory{}
-	// evidenceBaseSHA is resolved once here (coder-role Agents only) and
-	// reused below by the work-class policy footprint read
-	// (diffFootprint), after the loop completes, so the claim-evidence
-	// gate and the footprint policy always anchor to the identical
-	// commit (#1075 Task 5).
-	var evidenceBaseSHA string
-	if agent.Spec.Role == meithealv1alpha1.AgentRoleCoder {
-		cfg.MaxVerifyRetries = coderGateMaxRetries
-		evidenceBaseSHA = e.resolveEvidenceBaseSHA(ctx, task, workspace, log)
-		cfg.VerifyTerminal = wrapUniversalHygieneGate(
-			wrapOwnedFilesGateWithProfile(
-				makeCoderGateVerifier(
-					workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
-				workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, task.Spec.GateProfile, execCommandRunner,
-			),
-			workspace, evidenceBaseSHA, execCommandRunner,
-		)
-	}
+	evidenceBaseSHA := e.configureTerminalVerifier(ctx, task, agent, workspace, issueText, log, &cfg, gateAdvisories)
 
 	// Layer the model profile onto the resolved config (addendum + stuck-loop
 	// overrides + forcing-phase read restriction). No-op when modelProfile is nil.
@@ -1163,6 +1146,35 @@ func (e *NativeAgentLoopExecutor) runLLMPath(
 	e.maybeRefreshPRBody(ctx, log, task, auth, branch, r,
 		workspace, baseBranch, amendedDiff, cloneURL)
 	return r, nil
+}
+
+func (e *NativeAgentLoopExecutor) configureTerminalVerifier(
+	ctx context.Context,
+	task *meithealv1alpha1.AgenticTask,
+	agent *meithealv1alpha1.Agent,
+	workspace, issueText string,
+	log logr.Logger,
+	cfg *LoopConfig,
+	gateAdvisories *[]advisory,
+) string {
+	if agent.Spec.Role == meithealv1alpha1.AgentRoleCoder {
+		cfg.MaxVerifyRetries = coderGateMaxRetries
+		evidenceBaseSHA := e.resolveEvidenceBaseSHA(ctx, task, workspace, log)
+		cfg.VerifyTerminal = wrapUniversalHygieneGate(
+			wrapOwnedFilesGateWithProfile(
+				makeCoderGateVerifier(
+					workspace, issueText, evidenceBaseSHA, log, task.Spec.GateProfile, gateAdvisories),
+				workspace, evidenceBaseSHA, task.Spec.Payload.OwnedFiles, task.Spec.GateProfile, execCommandRunner,
+			),
+			workspace, evidenceBaseSHA, execCommandRunner,
+		)
+		return evidenceBaseSHA
+	}
+	if task.Spec.Kind == meithealv1alpha1.AgenticTaskKindPlan {
+		cfg.MaxVerifyRetries = coderGateMaxRetries
+		cfg.VerifyTerminal = makePlannerYAMLVerifier(log)
+	}
+	return ""
 }
 
 func (e *NativeAgentLoopExecutor) applyLegacyReviewerRails(
@@ -4724,10 +4736,37 @@ func progressConfigFromAgent(agent *meithealv1alpha1.Agent) ProgressConfig {
 	// qwen reviewer correctly investigate a diff for 16 turns and get
 	// force-terminated by EditFreeStreak even though it was making
 	// progress; the devstral reviewer wedged on a separate OAI issue.
-	if agent != nil && agent.Spec.Role == meithealv1alpha1.AgentRoleReviewer {
+	if isReadOnlyAgent(agent) {
 		cfg.EditFreeTurnsLimit = 0
 	}
 	return cfg
+}
+
+// isReadOnlyAgent reports whether an Agent cannot edit files (either by role
+// or because its tool whitelist omits file-editing tools), so the coder-only
+// EditFreeTurnsLimit stuck-loop signal never fires on planners, reviewers,
+// product managers, researchers, or QA agents.
+func isReadOnlyAgent(agent *meithealv1alpha1.Agent) bool {
+	if agent == nil {
+		return false
+	}
+	switch agent.Spec.Role {
+	case meithealv1alpha1.AgentRoleReviewer,
+		meithealv1alpha1.AgentRolePlanner,
+		meithealv1alpha1.AgentRoleProductManager,
+		meithealv1alpha1.AgentRoleResearcher,
+		meithealv1alpha1.AgentRoleQA:
+		return true
+	}
+	if len(agent.Spec.Tools) > 0 {
+		for _, t := range agent.Spec.Tools {
+			if t == "write_file" || t == "str_replace" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // workspaceOrientationBlock renders the anchor block prepended to
