@@ -129,6 +129,10 @@ func (tc scanGateLoopCase) run(t *testing.T) (*meithealagent.Result, int, int) {
 	agent, task := taskAndAgent(tc.name)
 	agent.Spec.MaxEnvtestIterations = tc.maxEnvtest
 	agent.Spec.MaxScanIterations = tc.maxScan
+	if tc.envGate != nil {
+		legacyTrue := true
+		task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
+	}
 	if tc.emptyGate {
 		// Presence semantics: an empty-but-present gate arms the scan at
 		// Resolve()'s CI defaults. Distinct from "undeclared" (nil).
