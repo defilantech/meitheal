@@ -54,3 +54,25 @@ func TestEmbeddedUIHandlerAndSecurityHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityStreamViewToggleEmbedded(t *testing.T) {
+	h := Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	html := rec.Body.String()
+	for _, want := range []string{`id="activity-view-toggle"`, `data-view="stream"`, `data-view="turns"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	js := rec.Body.String()
+	for _, want := range []string{"meitheal.activityViewMode", "renderStreamTimeline"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing %q", want)
+		}
+	}
+}
