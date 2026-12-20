@@ -1527,7 +1527,9 @@ func TestNativeExecutor_ReviewerGoWithoutDiffIsFlaggedUngrounded(t *testing.T) {
 	bare := initBareWithSeed(t, root)
 	oaiSrv := scriptedOAI(t, []string{submitGoBody})
 
+	legacyTrue := true
 	agent, task := reviewerTaskAndAgent("ungrounded-go")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(agent, task).Build()
 
 	// The reviewer's only tool call is submit_result: no bash tool result
@@ -2844,7 +2846,9 @@ func TestNativeExecutor_ReviewerClauseCoverage(t *testing.T) {
 	bare := initBareWithSeed(t, root)
 	oaiSrv := scriptedOAI(t, []string{submitGoBody})
 
+	legacyTrue := true
 	agent, task := reviewerTaskAndAgent("clause-cov")
+	task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
 	// The reviewer rails run only for issue-fix review runs.
 	task.Spec.Kind = meithealv1alpha1.AgenticTaskKindIssueFix
 	task.Spec.Payload.Prompt = "## Acceptance Criteria\n\n" +

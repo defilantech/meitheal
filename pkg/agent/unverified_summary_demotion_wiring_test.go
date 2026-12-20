@@ -109,10 +109,12 @@ func TestUnverifiedSummaryRail_WiredIntoRunLLMPath(t *testing.T) {
 	}}
 	e := reviewExecutor(t, bare, branch, reg, oaiSrv)
 
+	legacyTrue := true
 	res, err := execWithAgent(t, e, &meithealv1alpha1.AgenticTask{
 		ObjectMeta: metav1.ObjectMeta{Name: "review-demo", Namespace: "default", UID: types.UID("review-demo-uid")},
 		Spec: meithealv1alpha1.AgenticTaskSpec{
-			Kind: meithealv1alpha1.AgenticTaskKindReview,
+			Kind:        meithealv1alpha1.AgenticTaskKindReview,
+			GateProfile: &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue},
 			Payload: meithealv1alpha1.AgenticTaskPayload{
 				Repo:   "defilantech/LLMKube",
 				Issue:  1678,
