@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4](https://github.com/defilantech/meitheal/compare/v0.2.3...v0.2.4) (2026-12-20)
+
+
+### Features
+
+* **controller:** add planned-slice review-fix iterations and PR/QA polish ([#97](https://github.com/defilantech/meitheal/issues/97)) ([d7e9404](https://github.com/defilantech/meitheal/commit/d7e9404d6adf0835aa67449d9d6303a201d16c04))
+
 ## [0.2.3](https://github.com/defilantech/meitheal/compare/v0.2.2...v0.2.3) (2026-12-20)
 
 
