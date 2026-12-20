@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.0](https://github.com/defilantech/meitheal/compare/v0.1.6...v0.2.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* switch default GateProfile to language-agnostic generic mode for v0.2.0 ([#89](https://github.com/defilantech/meitheal/issues/89))
+
+### Features
+
+* **board:** preserve scroll on SSE refresh & add OpenCode-style live Stream view ([#86](https://github.com/defilantech/meitheal/issues/86)) ([51bd1e0](https://github.com/defilantech/meitheal/commit/51bd1e0909b9bf078bb6a6042d56b2fe3f4dda0a))
+* switch default GateProfile to language-agnostic generic mode for v0.2.0 ([#89](https://github.com/defilantech/meitheal/issues/89)) ([ea84600](https://github.com/defilantech/meitheal/commit/ea84600a0bdaba1cc835e697eab5be8f786e917c))
+* v0.2 language-agnostic execution, repo dev images, pluggable OpenCode runner & real-CI loop ([#87](https://github.com/defilantech/meitheal/issues/87)) ([e7a0d87](https://github.com/defilantech/meitheal/commit/e7a0d87d9e1712dded03b01d9cd5a5d1284f99c9))
+
 ## [0.1.6](https://github.com/defilantech/meitheal/compare/v0.1.5...v0.1.6) (2026-12-19)
 
 
