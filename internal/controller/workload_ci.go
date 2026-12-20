@@ -18,8 +18,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -56,6 +58,8 @@ const (
 type WorkloadCIClient interface {
 	EnsurePR(ctx context.Context, owner, repo, head, base, title, body string, draft bool, token string) (*githubpr.Result, error)
 	FindPRByHead(ctx context.Context, owner, repo, head, token string) (*githubpr.Result, error)
+	HeadCommitSubject(ctx context.Context, owner, repo, ref, token string) string
+	UpdatePRDetails(ctx context.Context, owner, repo, head, title, body, token string) (string, error)
 	FetchCommitCIStatus(ctx context.Context, owner, repo, sha, token string) (githubpr.CommitCIStatus, error)
 	FetchActionsJobLogTail(ctx context.Context, owner, repo string, jobID int64, token string, maxBytes int) (string, error)
 	MarkPRReadyForReview(ctx context.Context, nodeID, token string) error
@@ -197,19 +201,10 @@ func (r *WorkloadReconciler) reconcileVerifyingCI(
 			return ctrl.Result{RequeueAfter: r.ciPollInterval()}, nil
 		}
 		if prRes == nil || prRes.URL == "" {
-			title := strings.TrimSpace(w.Spec.Intent)
-			if nl := strings.IndexByte(title, '\n'); nl >= 0 {
-				title = title[:nl]
-			}
-			if len(title) > 72 {
-				title = strings.TrimSpace(title[:72])
-			}
-			if title == "" {
-				title = "Meitheal: " + w.Name
-			}
-			body := fmt.Sprintf("Automated draft pull request opened by Meitheal for Workload `%s`.\n\n"+
-				"Meitheal is watching repository CI checks on `%s` and will mark this PR Ready for Review once CI passes.",
-				w.Name, w.Status.HeadSHA)
+			meta := extractWorkloadPRMeta(children, w.Status.HeadBranch)
+			title := resolveWorkloadPRTitle(ctx, ciClient, owner, repoName, token, w, meta)
+			draftNote := fmt.Sprintf("Draft PR opened by Meitheal; watching repository CI checks on `%s`.", shortSHA(w.Status.HeadSHA))
+			body := buildWorkloadPRBody(w, meta, draftNote)
 			prRes, prErr = ciClient.EnsurePR(ctx, owner, repoName, w.Status.HeadBranch, baseBranch, title, body, true, token)
 			if prErr != nil {
 				log.Error(prErr, "open draft PR failed; requeuing")
@@ -267,10 +262,10 @@ func (r *WorkloadReconciler) reconcileVerifyingCI(
 			return ctrl.Result{RequeueAfter: r.ciPollInterval()}, nil
 		}
 		// Grace period elapsed with no CI checks configured: treat as passed.
-		return r.completeWorkloadCIPassed(ctx, w, patch, ciClient, token, now, "no CI checks registered within grace period")
+		return r.completeWorkloadCIPassed(ctx, w, children, patch, ciClient, owner, repoName, token, now, "no CI checks registered within grace period")
 
 	case githubpr.CIPassed:
-		return r.completeWorkloadCIPassed(ctx, w, patch, ciClient, token, now,
+		return r.completeWorkloadCIPassed(ctx, w, children, patch, ciClient, owner, repoName, token, now,
 			fmt.Sprintf("all %d CI check(s) passed", ciStatus.TotalChecks))
 
 	case githubpr.CIFailed:
@@ -329,13 +324,27 @@ func (r *WorkloadReconciler) reconcileVerifyingCI(
 func (r *WorkloadReconciler) completeWorkloadCIPassed(
 	ctx context.Context,
 	w *meithealv1alpha1.Workload,
+	children []meithealv1alpha1.AgenticTask,
 	patch client.Patch,
 	ciClient WorkloadCIClient,
-	token string,
+	owner, repoName, token string,
 	now metav1.Time,
 	reasonMsg string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithName("workload-ci").WithValues("workload", w.Name)
+	if w.Status.HeadBranch != "" {
+		meta := extractWorkloadPRMeta(children, w.Status.HeadBranch)
+		title := resolveWorkloadPRTitle(ctx, ciClient, owner, repoName, token, w, meta)
+		ciNote := fmt.Sprintf("Verified in GitHub Actions: %s on `%s`", reasonMsg, shortSHA(w.Status.HeadSHA))
+		if w.Status.CIIteration > 0 {
+			ciNote += fmt.Sprintf(" (after %d automatic CI-fix iteration(s))", w.Status.CIIteration)
+		}
+		ciNote += "."
+		body := buildWorkloadPRBody(w, meta, ciNote)
+		if _, err := ciClient.UpdatePRDetails(ctx, owner, repoName, w.Status.HeadBranch, title, body, token); err != nil {
+			log.Error(err, "refresh PR title/body before Ready failed; continuing", "branch", w.Status.HeadBranch)
+		}
+	}
 	if w.Status.PullRequestNodeID != "" {
 		if err := ciClient.MarkPRReadyForReview(ctx, w.Status.PullRequestNodeID, token); err != nil {
 			log.Error(err, "mark PR ready for review failed; continuing to Completed", "nodeID", w.Status.PullRequestNodeID)
@@ -489,4 +498,260 @@ func truncateCIFeedback(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "…"
+}
+
+type workloadPRMeta struct {
+	coderPRBody     string
+	coderPRTitle    string
+	coderSummaries  []string
+	touchedFiles    []string
+	reviewerPRBody  string
+	reviewerPRTitle string
+	reviewerSummary string
+}
+
+// extractWorkloadPRMeta collects coder- and reviewer-authored PR titles,
+// descriptions, summaries, and touched files from child AgenticTasks in
+// chronological order so newer tasks update earlier ones while preserving an
+// authored prBody across CI-fix iterations that do not rewrite it.
+func extractWorkloadPRMeta(children []meithealv1alpha1.AgenticTask, headBranch string) workloadPRMeta {
+	sorted := make([]meithealv1alpha1.AgenticTask, len(children))
+	copy(sorted, children)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		ti := taskTimestamp(&sorted[i])
+		tj := taskTimestamp(&sorted[j])
+		if !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		return sorted[i].Name < sorted[j].Name
+	})
+
+	var meta workloadPRMeta
+	seenSummaries := map[string]struct{}{}
+	seenFiles := map[string]struct{}{}
+
+	for i := range sorted {
+		c := &sorted[i]
+		taskBranch := strings.TrimSpace(c.Status.Branch)
+		if taskBranch == "" {
+			taskBranch = strings.TrimSpace(c.Spec.Payload.Branch)
+		}
+		if headBranch != "" && taskBranch != "" && taskBranch != headBranch {
+			continue
+		}
+
+		var env struct {
+			Summary string `json:"summary"`
+			Extra   struct {
+				PRBody     string         `json:"prBody"`
+				PRTitle    string         `json:"prTitle"`
+				ModelExtra map[string]any `json:"modelExtra"`
+			} `json:"extra"`
+		}
+		if c.Status.Result != nil && len(c.Status.Result.Raw) > 0 {
+			_ = json.Unmarshal(c.Status.Result.Raw, &env)
+		}
+
+		prBody := strings.TrimSpace(env.Extra.PRBody)
+		if prBody == "" && env.Extra.ModelExtra != nil {
+			if s, ok := env.Extra.ModelExtra["prBody"].(string); ok {
+				prBody = strings.TrimSpace(s)
+			}
+		}
+		prTitle := cleanSingleLine(env.Extra.PRTitle)
+		if prTitle == "" && env.Extra.ModelExtra != nil {
+			if s, ok := env.Extra.ModelExtra["prTitle"].(string); ok {
+				prTitle = cleanSingleLine(s)
+			}
+		}
+		summary := strings.TrimSpace(env.Summary)
+
+		switch c.Spec.Kind {
+		case meithealv1alpha1.AgenticTaskKindIssueFix:
+			if !c.SucceededOnTarget() {
+				continue
+			}
+			if prBody != "" {
+				meta.coderPRBody = prBody
+			}
+			if prTitle != "" {
+				meta.coderPRTitle = prTitle
+			}
+			if summary != "" {
+				if _, dup := seenSummaries[summary]; !dup {
+					seenSummaries[summary] = struct{}{}
+					meta.coderSummaries = append(meta.coderSummaries, summary)
+				}
+			}
+			for _, f := range c.Spec.Payload.OwnedFiles {
+				f = strings.TrimSpace(f)
+				if f == "" {
+					continue
+				}
+				if _, dup := seenFiles[f]; !dup {
+					seenFiles[f] = struct{}{}
+					meta.touchedFiles = append(meta.touchedFiles, f)
+				}
+			}
+		case meithealv1alpha1.AgenticTaskKindReview:
+			if c.Status.Phase != meithealv1alpha1.AgenticTaskPhaseSucceeded {
+				continue
+			}
+			if prBody != "" {
+				meta.reviewerPRBody = prBody
+			}
+			if prTitle != "" {
+				meta.reviewerPRTitle = prTitle
+			}
+			if summary != "" {
+				meta.reviewerSummary = summary
+			}
+		}
+	}
+	return meta
+}
+
+func taskTimestamp(t *meithealv1alpha1.AgenticTask) time.Time {
+	if t.Status.FinishedAt != nil && !t.Status.FinishedAt.IsZero() {
+		return t.Status.FinishedAt.Time
+	}
+	return t.CreationTimestamp.Time
+}
+
+func cleanSingleLine(s string) string {
+	s = strings.TrimSpace(s)
+	if nl := strings.IndexAny(s, "\r\n"); nl >= 0 {
+		s = strings.TrimSpace(s[:nl])
+	}
+	return s
+}
+
+func resolveWorkloadPRTitle(
+	ctx context.Context,
+	ciClient WorkloadCIClient,
+	owner, repoName, token string,
+	w *meithealv1alpha1.Workload,
+	meta workloadPRMeta,
+) string {
+	if meta.coderPRTitle != "" {
+		return meta.coderPRTitle
+	}
+	if meta.reviewerPRTitle != "" {
+		return meta.reviewerPRTitle
+	}
+	if w.Status.HeadBranch != "" {
+		if subj := cleanSingleLine(ciClient.HeadCommitSubject(ctx, owner, repoName, w.Status.HeadBranch, token)); subj != "" {
+			return subj
+		}
+	}
+	title := cleanSingleLine(w.Spec.Intent)
+	if len(title) > 72 {
+		title = strings.TrimSpace(title[:72])
+	}
+	if title != "" {
+		return title
+	}
+	return "Meitheal: " + w.Name
+}
+
+func buildWorkloadPRBody(w *meithealv1alpha1.Workload, meta workloadPRMeta, ciNote string) string {
+	var issueNum int32
+	if len(w.Spec.Issues) == 1 {
+		issueNum = w.Spec.Issues[0]
+	}
+
+	if authored := meta.coderPRBody; authored != "" {
+		return appendCINoteAndWrap(authored, ciNote, issueNum, w.Name)
+	}
+	if authored := meta.reviewerPRBody; authored != "" {
+		return appendCINoteAndWrap(authored, ciNote, issueNum, w.Name)
+	}
+
+	// Deterministic structured fallback: always supplies ## What, ## Why,
+	// ## How, and ## Verification so repository PR checks pass even when the
+	// coder did not populate extra.prBody.
+	var slices []githubpr.StructuredPRSlice
+	var contract string
+	plan := w.Status.ActivePlan
+	if plan == nil {
+		plan = w.Spec.ApprovedPlan
+	}
+	if plan != nil {
+		contract = strings.TrimSpace(plan.Contract)
+		for _, s := range plan.Slices {
+			slices = append(slices, githubpr.StructuredPRSlice{
+				Name:         s.Name,
+				Files:        s.Files,
+				RequiredTest: s.RequiredTest,
+			})
+		}
+	}
+
+	intent := strings.TrimSpace(w.Spec.Intent)
+	what := contract
+	if what == "" && len(meta.coderSummaries) > 0 {
+		what = meta.coderSummaries[0]
+	}
+	if what == "" {
+		what = intent
+	}
+	if what == "" {
+		what = fmt.Sprintf("Automated implementation for Workload `%s`.", w.Name)
+	}
+
+	why := intent
+	if why == "" || why == what {
+		if issueNum > 0 {
+			why = fmt.Sprintf("Addresses #%d via Meitheal Workload `%s`.", issueNum, w.Name)
+		} else {
+			why = fmt.Sprintf("Implements the scoped changes for Meitheal Workload `%s`.", w.Name)
+		}
+	}
+
+	var howParts []string
+	for _, s := range meta.coderSummaries {
+		howParts = append(howParts, "- "+s)
+	}
+	if len(howParts) == 0 && len(slices) > 0 {
+		for _, s := range slices {
+			quoted := make([]string, 0, len(s.Files))
+			for _, f := range s.Files {
+				quoted = append(quoted, "`"+f+"`")
+			}
+			line := fmt.Sprintf("- Implemented slice **%s** (%s)", s.Name, strings.Join(quoted, ", "))
+			if strings.TrimSpace(s.RequiredTest) != "" {
+				line += fmt.Sprintf(" with test `%s`", strings.TrimSpace(s.RequiredTest))
+			}
+			howParts = append(howParts, line)
+		}
+	}
+	if len(howParts) == 0 && len(meta.touchedFiles) > 0 {
+		quoted := make([]string, 0, len(meta.touchedFiles))
+		for _, f := range meta.touchedFiles {
+			quoted = append(quoted, "`"+f+"`")
+		}
+		howParts = append(howParts, fmt.Sprintf("- Updated %s.", strings.Join(quoted, ", ")))
+	}
+	if len(howParts) == 0 {
+		howParts = append(howParts, fmt.Sprintf("- Implemented on branch `%s` and verified through repository CI.", w.Status.HeadBranch))
+	}
+
+	return githubpr.StructuredPRBody(githubpr.StructuredPRInput{
+		Contract:      what,
+		Why:           why,
+		How:           strings.Join(howParts, "\n"),
+		Slices:        slices,
+		ReviewSummary: meta.reviewerSummary,
+		Verification:  ciNote,
+		Issue:         issueNum,
+		Workload:      w.Name,
+	})
+}
+
+func appendCINoteAndWrap(authored, ciNote string, issue int32, workload string) string {
+	body := strings.TrimSpace(authored)
+	if note := strings.TrimSpace(ciNote); note != "" {
+		body += "\n\n### CI Verification\n\n" + note
+	}
+	return githubpr.DescriptionBody(body, issue, workload)
 }
