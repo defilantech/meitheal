@@ -1344,6 +1344,9 @@ func (e *NativeAgentLoopExecutor) envtestGateOutcome(
 	start time.Time, transcriptRef corev1.ObjectReference, loopRes *LoopResult,
 	gateAdvisories *[]advisory, cloneURL string,
 ) (settled bool, downgrade *Result, feedback string, retry bool) {
+	if !usesLegacyForemanGate(task.Spec.GateProfile) {
+		return true, nil, "", false
+	}
 	// resolveUpstreamForRun, not the bare slug: the gate needs the CANONICAL
 	// repo URL to diff against merge-base rather than the fork's base tip
 	// (#1731). Threading it here rather than through the parameter list keeps

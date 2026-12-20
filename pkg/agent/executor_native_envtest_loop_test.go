@@ -153,11 +153,12 @@ func envtestLoopExecutor(
 // envtestLoopCase configures one end-to-end envtest-loop scenario. run drives
 // it to a terminal Result so each test body is just its inputs and assertions.
 type envtestLoopCase struct {
-	name        string
-	maxEnvtest  *int32   // nil -> default bound (1 retry)
-	oaiBodies   []string // scripted chat-completions, in order
-	regVerdicts []string // submit_result verdict per coder pass
-	gate        []envtestGateResult
+	name          string
+	disableLegacy bool
+	maxEnvtest    *int32   // nil -> default bound (1 retry)
+	oaiBodies     []string // scripted chat-completions, in order
+	regVerdicts   []string // submit_result verdict per coder pass
+	gate          []envtestGateResult
 }
 
 func (tc envtestLoopCase) run(t *testing.T) (*meithealagent.Result, int) {
@@ -167,6 +168,10 @@ func (tc envtestLoopCase) run(t *testing.T) (*meithealagent.Result, int) {
 	bare := initBareWithSeed(t, root)
 	oaiSrv := scriptedOAI(t, tc.oaiBodies)
 	agent, task := taskAndAgent(tc.name)
+	if !tc.disableLegacy {
+		legacyTrue := true
+		task.Spec.GateProfile = &meithealv1alpha1.GateProfile{LegacyForemanChecks: &legacyTrue}
+	}
 	agent.Spec.MaxEnvtestIterations = tc.maxEnvtest
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).
 		WithObjects(agent, task).Build()
@@ -255,5 +260,24 @@ func TestNativeExecutor_EnvtestLoop_NoGoOnRetrySurfaces(t *testing.T) {
 	}.run(t)
 	if res.Verdict != meithealv1alpha1.AgenticTaskVerdictNoGo {
 		t.Fatalf("verdict: want NO-GO got %s", res.Verdict)
+	}
+}
+
+// Universal-mode tasks (without legacyForemanChecks: true) skip the legacy
+// LLMKube post-push envtest Job so non-LLMKube repos never fail on missing
+// LLMKube Makefile targets like check-copyright.
+func TestNativeExecutor_EnvtestLoop_SkippedByDefaultInUniversalMode(t *testing.T) {
+	res, calls := envtestLoopCase{
+		name:          "envtest-universal-skip",
+		disableLegacy: true,
+		oaiBodies:     []string{submitGoBody},
+		regVerdicts:   []string{"GO"},
+		gate:          []envtestGateResult{{pass: false, ran: true, feedback: "No rule to make target check-copyright"}},
+	}.run(t)
+	if res.Verdict != meithealv1alpha1.AgenticTaskVerdictGo {
+		t.Fatalf("verdict: want GO in universal mode, got %s", res.Verdict)
+	}
+	if calls != 0 {
+		t.Fatalf("legacy envtest runner must not be invoked in universal mode, got %d call(s)", calls)
 	}
 }
